@@ -5,12 +5,14 @@
       "DescribeAutoScalingGroups": {
         "limit_default": 50,
         "token_strategy": "marker",
-        "unique_attribute": "name"
+        "unique_attribute": "name",
+        "token_attributes": ["name"]
       },
       "DescribeLaunchConfigurations": {
         "limit_default": 50,
         "token_strategy": "marker",
-        "unique_attribute": "name"
+        "unique_attribute": "name",
+        "token_attributes": ["name"]
       },
       "DescribeTags": {
         "limit_default": 50,
