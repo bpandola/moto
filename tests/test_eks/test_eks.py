@@ -462,8 +462,8 @@ def test_list_nodegroups_returns_default_max_results(NodegroupBuilder):
 
 @mock_aws
 def test_list_nodegroups_returns_custom_max_results(NodegroupBuilder):
-    client, generated_test_data = NodegroupBuilder(BatchCountSize.LARGE)
-    expected_len = BatchCountSize.LARGE
+    client, generated_test_data = NodegroupBuilder(5)
+    expected_len = 2
     expected_result = (sorted(generated_test_data.nodegroup_names))[:expected_len]
 
     result = client.list_nodegroups(
@@ -925,8 +925,8 @@ def test_list_fargate_profile_returns_default_max_results(FargateProfileBuilder)
 
 @mock_aws
 def test_list_fargate_profile_returns_custom_max_results(FargateProfileBuilder):
-    client, generated_test_data = FargateProfileBuilder(BatchCountSize.LARGE)
-    expected_len = BatchCountSize.LARGE
+    client, generated_test_data = FargateProfileBuilder(5)
+    expected_len = 2
     expected_result = (sorted(generated_test_data.fargate_profile_names))[:expected_len]
 
     result = client.list_fargate_profiles(
