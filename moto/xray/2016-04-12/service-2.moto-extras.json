@@ -1,0 +1,16 @@
+{
+  "version": 1.0,
+  "merge": {
+    "shapes": {
+      "InternalFailure": {
+        "type": "structure",
+        "members": {},
+        "error": {
+          "httpStatusCode": 500
+        },
+        "exception": true,
+        "fault": true
+      }
+    }
+  }
+}
