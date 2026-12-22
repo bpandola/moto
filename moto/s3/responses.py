@@ -1814,7 +1814,7 @@ class S3Response(BaseResponse):
         self, request: Any, response_headers: dict[str, Any], response_content: Any
     ) -> TYPE_RESPONSE:
         if request.method == "HEAD":
-            length = int(response_headers["content-length"])
+            length = int(response_headers["Content-Length"])
         else:
             length = len(response_content)
         last = length - 1
@@ -2807,13 +2807,43 @@ class S3Response(BaseResponse):
                     )
                 return 206, response_headers, ""
 
-            result = {
+            result: dict[str, Any] = {
+                "AcceptRanges": "bytes",
                 "Restore": RestoreHeader.from_key(key)
                 if RestoreHeader.is_needed(key)
-                else None
+                else None,
+                "LastModified": key.last_modified,
+                "ContentLength": key.size,
+                "ETag": key.etag,
+                "VersionId": key.version_id if key._is_versioned else None,
+                "CacheControl": key._metadata.get("cache-control"),
+                "ContentDisposition": key._metadata.get("content-disposition"),
+                "ContentEncoding": key._metadata.get("content-encoding"),
+                "ContentLanguage": key._metadata.get("content-language"),
+                "ContentType": key._metadata.get("content-type"),
+                "Expires": key._metadata.get("expires"),
+                "WebsiteRedirectLocation": key.website_redirect_location,
+                "ServerSideEncryption": key.encryption,
+                "Metadata": {
+                    k[11:]: v
+                    for k, v in key.metadata.items()
+                    if k.startswith("x-amz-meta-")
+                },
+                "SSEKMSKeyId": key.kms_key_id if key.encryption == "aws:kms" else None,
+                "BucketKeyEnabled": str(key.bucket_key_enabled).lower() == "true"
+                if key.encryption == "aws:kms" and key.bucket_key_enabled is not None
+                else None,
+                "StorageClass": key.storage_class
+                if key.storage_class != "STANDARD"
+                else None,
+                "TagCount": len(self.backend.get_object_tagging(key)["Tags"]) or None,
+                "ObjectLockMode": key.lock_mode,
+                "ObjectLockRetainUntilDate": key.lock_until,
+                "ObjectLockLegalHoldStatus": key.lock_legal_status,
             }
+            if checksum_mode and key.checksum_algorithm:
+                result[f"Checksum{key.checksum_algorithm.upper()}"] = key.checksum_value
             status, resp_headers, resp_body = self.serialized(ActionResult(result))
-            resp_headers.update(response_headers)
             return status, resp_headers, resp_body
         else:
             return 404, response_headers, ""
