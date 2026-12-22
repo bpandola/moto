@@ -91,6 +91,7 @@ from .models import (
 )
 from .utils import (
     ARCHIVE_STORAGE_CLASSES,
+    RestoreHeader,
     bucket_name_from_url,
     bucket_policy_is_public,
     compute_checksum,
@@ -2268,9 +2269,7 @@ class S3Response(BaseResponse):
         elif key is None:
             raise MissingVersion()
         if validate_storage_class and key.storage_class in ARCHIVE_STORAGE_CLASSES:
-            if 'ongoing-request="false"' not in key.response_dict.get(
-                "x-amz-restore", ""
-            ):
+            if not key.previously_restored or key.restore_in_progress:
                 raise InvalidObjectState(storage_class=key.storage_class)
         if if_unmodified_since:
             if_unmodified_since = str_to_rfc_1123_datetime(if_unmodified_since)
@@ -2471,10 +2470,9 @@ class S3Response(BaseResponse):
                     )
 
             if key_to_copy.storage_class in ARCHIVE_STORAGE_CLASSES:
-                if key_to_copy.response_dict.get(
-                    "x-amz-restore"
-                ) is None or 'ongoing-request="true"' in key_to_copy.response_dict.get(  # type: ignore
-                    "x-amz-restore"
+                if (
+                    not key_to_copy.previously_restored
+                    or key_to_copy.restore_in_progress
                 ):
                     raise ObjectNotInActiveTierError(key_to_copy)
 
@@ -2809,7 +2807,14 @@ class S3Response(BaseResponse):
                     )
                 return 206, response_headers, ""
 
-            return 200, response_headers, ""
+            result = {
+                "Restore": RestoreHeader.from_key(key)
+                if RestoreHeader.is_needed(key)
+                else None
+            }
+            status, resp_headers, resp_body = self.serialized(ActionResult(result))
+            resp_headers.update(response_headers)
+            return status, resp_headers, resp_body
         else:
             return 404, response_headers, ""
 

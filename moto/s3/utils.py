@@ -6,13 +6,22 @@ import logging
 import re
 import sys
 from collections.abc import Iterator
-from typing import Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from requests.structures import CaseInsensitiveDict
+from werkzeug.http import http_date
 
 from moto.core.compat import HAS_CRT
 from moto.settings import S3_IGNORE_SUBDOMAIN_BUCKETNAME
+
+if TYPE_CHECKING:
+    if sys.version_info >= (3, 11):
+        from typing import Self
+    else:
+        from typing_extensions import Self
+    from .models import FakeKey
 
 log = logging.getLogger(__name__)
 
@@ -277,3 +286,38 @@ def bucket_policy_is_public(policy: bytes | str) -> bool:
             if isinstance(aws_principal, list) and "*" in aws_principal:
                 return True
     return False
+
+
+class RestoreHeader:
+    def __init__(self, ongoing_request: bool, expiry: datetime | None) -> None:
+        self.ongoing_request = ongoing_request
+        self.expiry = expiry
+
+    @classmethod
+    def from_key(cls, key: FakeKey) -> Self:
+        return cls(key.status == "IN_PROGRESS", key.expiry_date)
+
+    @staticmethod
+    def is_needed(key: FakeKey) -> bool:
+        # I don't think this is correct, but it duplicates
+        # the previous behavior in Key.response_dict.
+        if key.expiry_date is not None:
+            return True
+        return False
+
+    def to_header(self) -> str:
+        """Convert to a header value."""
+        parts = []
+
+        ongoing_request_value = str(self.ongoing_request).lower()
+        ongoing_request = f'ongoing-request="{ongoing_request_value}"'
+        parts.append(ongoing_request)
+
+        if self.expiry is not None:
+            expiry_date = f'expiry-date="{http_date(self.expiry)}"'
+            parts.append(expiry_date)
+
+        return ", ".join(parts)
+
+    def __str__(self) -> str:
+        return self.to_header()

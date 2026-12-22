@@ -324,12 +324,6 @@ class FakeKey(BaseModel, ManagedState):
             ).lower()
         if self._storage_class != "STANDARD":
             res["x-amz-storage-class"] = self._storage_class
-        if self._expiry is not None:
-            if self.status == "IN_PROGRESS":
-                header = 'ongoing-request="true"'
-            else:
-                header = f'ongoing-request="false", expiry-date="{self.expiry_date}"'
-            res["x-amz-restore"] = header
 
         if self._is_versioned:
             res["x-amz-version-id"] = str(self.version_id)
@@ -360,6 +354,14 @@ class FakeKey(BaseModel, ManagedState):
         return res
 
     @property
+    def previously_restored(self) -> bool:
+        return self.expiry_date is not None
+
+    @property
+    def restore_in_progress(self) -> bool:
+        return self.status == "IN_PROGRESS"
+
+    @property
     def size(self) -> int:
         return self.contentsize
 
@@ -368,10 +370,8 @@ class FakeKey(BaseModel, ManagedState):
         return self._storage_class
 
     @property
-    def expiry_date(self) -> str | None:
-        if self._expiry is not None:
-            return self._expiry.strftime("%a, %d %b %Y %H:%M:%S GMT")
-        return None
+    def expiry_date(self) -> datetime.datetime | None:
+        return self._expiry
 
     # Keys need to be pickleable due to some implementation details of boto3.
     # Since file objects aren't pickleable, we need to override the default
