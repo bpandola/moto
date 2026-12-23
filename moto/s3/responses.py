@@ -13,7 +13,7 @@ from moto import settings
 from moto.core.common_types import TYPE_RESPONSE
 from moto.core.mime_types import APP_XML
 from moto.core.request import Request
-from moto.core.responses import ActionResult, BaseResponse, EmptyResult
+from moto.core.responses import ActionResult, BaseResponse, EmptyResult, ActionContext
 from moto.core.utils import (
     ALT_DOMAIN_SUFFIXES,
     ensure_boolean,
@@ -194,6 +194,14 @@ def parse_key_name(pth: str) -> str:
     # strip the first '/' left by urlparse
     return pth[1:] if pth.startswith("/") else pth
 
+class NotModified(ActionResult):
+    """A 304 Not Modified response, which never has a body."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+
+    def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
+        return 304, {}, ""
 
 class S3Response(BaseResponse):
     use_raw_body = True
@@ -234,6 +242,24 @@ class S3Response(BaseResponse):
             self.body = self._handle_v4_chunk_signatures(
                 self.raw_body, int(request.headers["x-amz-decoded-content-length"])
             )
+
+    def _authenticate_and_authorize_normal_action(self, resource: str = "*") -> None:
+        api_to_iam = {
+            "HeadObject": "GetObject",
+        }
+        api_action = self._get_action()
+        self.data["Action"] = api_to_iam.get(api_action, api_action)
+        bucket = self._get_param("Bucket")
+        key = self._get_param("Key")
+        self._authenticate_and_authorize_s3_action(bucket, key)
+
+    def call_action(self) -> TYPE_RESPONSE:
+        self.automated_parameter_parsing = True
+        self.parse_parameters(self.request)
+        try:
+            return super().call_action()
+        finally:
+            self.automated_parameter_parsing = False
 
     def _get_iam_action(self) -> str:
         # data["Action"] is actually the IAM action required to execute a
@@ -1989,9 +2015,10 @@ class S3Response(BaseResponse):
         elif method == "PUT":
             return self._key_response_put(query, key_name)
         elif method == "HEAD":
-            return self.head_object(
-                bucket_name, query, key_name, headers=request.headers
-            )
+            # return self.head_object(
+            #     bucket_name, query, key_name, headers=request.headers
+            # )
+            return self.call_action()
         elif method == "DELETE":
             return self._key_response_delete(bucket_name, query, key_name)
         elif method == "POST":
@@ -2731,30 +2758,32 @@ class S3Response(BaseResponse):
 
     def head_object(
         self,
-        bucket_name: str,
-        query: dict[str, Any],
-        key_name: str,
-        headers: dict[str, Any],
+        # bucket_name: str,
+        # query: dict[str, Any],
+        # key_name: str,
+        # headers: dict[str, Any],
     ) -> TYPE_RESPONSE:
-        self._set_action("KEY", "HEAD", query)
+        bucket_name = self._get_param("Bucket")
+        key_name = self._get_param("Key")
+        self._set_action("KEY", "HEAD", self.querystring)
         self._authenticate_and_authorize_s3_action(
             bucket_name=bucket_name, key_name=key_name
         )
 
         response_headers: dict[str, Any] = {}
-        version_id = query.get("versionId", [None])[0]
+        version_id = self._get_param("VersionId")
         if version_id and not self.backend.get_bucket(bucket_name).is_versioned:
             return 400, response_headers, ""
 
-        part_number = query.get("partNumber", [None])[0]
+        part_number = self._get_param("PartNumber")
         if part_number:
             part_number = int(part_number)
 
-        checksum_mode = headers.get("x-amz-checksum-mode") == "ENABLED"
-        if_modified_since = headers.get("If-Modified-Since", None)
-        if_match = headers.get("If-Match", None)
-        if_none_match = headers.get("If-None-Match", None)
-        if_unmodified_since = headers.get("If-Unmodified-Since", None)
+        checksum_mode = self._get_param("ChecksumMode") == "ENABLED"
+        if_modified_since = self._get_param("IfModifiedSince", None)
+        if_match = self._get_param("IfMatch", None)
+        if_none_match = self._get_param("IfNoneMatch", None)
+        if_unmodified_since = self._get_param("IfUnmodifiedSince", None)
 
         try:
             key = self.backend.head_object(bucket_name, key_name, version_id=version_id)
@@ -2776,18 +2805,16 @@ class S3Response(BaseResponse):
             response_headers.update({"Accept-Ranges": "bytes"})
 
             if if_unmodified_since:
-                if_unmodified_since = str_to_rfc_1123_datetime(if_unmodified_since)
                 if key.last_modified.replace(microsecond=0) > if_unmodified_since:
-                    return 412, response_headers, ""
+                    raise PreconditionFailed("If-Unmodified-Since")
             if if_match and key.etag != if_match:
-                return 412, response_headers, ""
+                raise PreconditionFailed("If-Match")
 
             if if_modified_since:
-                if_modified_since = str_to_rfc_1123_datetime(if_modified_since)
                 if key.last_modified.replace(microsecond=0) <= if_modified_since:
-                    return 304, response_headers, "Not Modified"
+                    return NotModified()
             if if_none_match and key.etag == if_none_match:
-                return 304, response_headers, "Not Modified"
+                return NotModified()
 
             if checksum_mode and key.checksum_algorithm:
                 response_headers[f"x-amz-checksum-{key.checksum_algorithm.lower()}"] = (
