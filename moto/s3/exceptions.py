@@ -25,6 +25,10 @@ class InvalidArgumentError(S3ClientError):
         self.argument_value = value
 
 
+class InvalidRequestError(S3ClientError):
+    code = "InvalidRequest"
+
+
 class AccessForbidden(S3ClientError):
     def __init__(
         self, msg: str, method: str | None = None, resource_type: str | None = None

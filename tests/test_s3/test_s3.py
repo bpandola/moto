@@ -3428,30 +3428,88 @@ def test_head_object_with_range_header(bucket_name=None):
     client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
     client.put_object(Bucket=bucket_name, Key="f1", Body="f1")
 
-    for valid in ["0-9", "0-"]:
+    # A suffix range longer than the object returns the whole object
+    for valid in ["0-9", "0-", "-5"]:
         resp = client.head_object(Bucket=bucket_name, Key="f1", Range=f"bytes={valid}")
+        assert resp["ResponseMetadata"]["HTTPStatusCode"] == 206
         headers = resp["ResponseMetadata"]["HTTPHeaders"]
         assert headers["content-range"] == "bytes 0-1/2"
         assert headers["content-length"] == "2"
 
     for valid in ["-1", "1-1"]:
         resp = client.head_object(Bucket=bucket_name, Key="f1", Range=f"bytes={valid}")
+        assert resp["ResponseMetadata"]["HTTPStatusCode"] == 206
         headers = resp["ResponseMetadata"]["HTTPHeaders"]
         assert headers["content-range"] == "bytes 1-1/2"
         assert headers["content-length"] == "1"
 
-    for valid in ["1-0"]:
-        resp = client.head_object(Bucket=bucket_name, Key="f1", Range=f"bytes={valid}")
+    # Anything but a single, well-formed byte range is ignored
+    for ignored in [
+        "bytes=1-0",
+        "bytes=0-0,1-1",
+        "bytes=0-1,1-1",
+        "bytes=a-b",
+        "bytes= 0-1",
+        "items=0-1",
+        "garbage",
+    ]:
+        resp = client.head_object(Bucket=bucket_name, Key="f1", Range=ignored)
+        assert resp["ResponseMetadata"]["HTTPStatusCode"] == 200
         headers = resp["ResponseMetadata"]["HTTPHeaders"]
         assert "content-range" not in headers
         assert headers["content-length"] == "2"
 
-    for invalid in ["5-9", "100-"]:
+    for invalid in ["5-9", "100-", "-0"]:
         with pytest.raises(ClientError) as exc:
             client.head_object(Bucket=bucket_name, Key="f1", Range=f"bytes={invalid}")
         err = exc.value.response["Error"]
         assert err["Code"] == "416"
         assert "Range Not Satisfiable" in err["Message"]
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_head_object_with_part_number_and_range(bucket_name=None):
+    # S3 refuses a request with both PartNumber and Range, with an InvalidRequest
+    # error that HeadObject cannot show: the 400 has no body.
+    # This is checked before the PartNumber or Range are validated,
+    # and before the key is looked up.
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    client.put_object(Bucket=bucket_name, Key="f1", Body=b"0123456789")
+
+    for key, part_number, range_header in [
+        ("f1", 1, "bytes=0-4"),
+        # Part number that does not exist
+        ("f1", 2, "bytes=0-4"),
+        # Range that is not satisfiable
+        ("f1", 1, "bytes=100-"),
+        # Ranges that are otherwise ignored
+        ("f1", 1, "bytes=0-1,3-4"),
+        ("f1", 1, "garbage"),
+        # Key that does not exist
+        ("missing", 1, "bytes=0-4"),
+    ]:
+        with pytest.raises(ClientError) as exc:
+            client.head_object(
+                Bucket=bucket_name,
+                Key=key,
+                PartNumber=part_number,
+                Range=range_header,
+            )
+        err = exc.value.response
+        assert err["Error"] == {"Code": "400", "Message": "Bad Request"}
+        assert err["ResponseMetadata"]["HTTPStatusCode"] == 400
+        headers = err["ResponseMetadata"]["HTTPHeaders"]
+        assert headers["content-type"] == "application/xml"
+        assert "content-range" not in headers
+        assert "status" not in headers
+
+    # A bucket that does not exist is still a 404
+    with pytest.raises(ClientError) as exc:
+        client.head_object(
+            Bucket=str(uuid.uuid4()), Key="f1", PartNumber=1, Range="bytes=0-4"
+        )
+    assert exc.value.response["Error"]["Code"] == "404"
 
 
 @mock_aws

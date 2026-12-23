@@ -53,6 +53,7 @@ from .exceptions import (
     InvalidPartNumber,
     InvalidPartOrder,
     InvalidRange,
+    InvalidRequestError,
     LockNotEnabled,
     MalformedACLError,
     MalformedXML,
@@ -229,12 +230,138 @@ class NotAllowed(ActionResult):
         return 405, headers, ""
 
 
-class PartialResult(ActionResult):
-    """A 206 Partial Content response to a ranged or part-number request."""
+class RangedResult(ActionResult):
+    """
+    A GetObject/HeadObject result that honors the PartNumber or Range parameter.
+
+    When a part or a byte range is selected, the response is a 206 Partial Content
+    whose ContentLength and ContentRange describe the selection (and PartsCount, for
+    a part of a multipart object); otherwise it is a regular 200 for the whole object.
+
+    A full-object checksum is dropped from a partial response, as it does not describe
+    the bytes returned. A Body member (GetObject) is sliced to the selection.
+
+    PartNumber, Range and ChecksumMode are read from the request's parameters when
+    the result is executed, so InvalidPartNumber and InvalidRange are raised then.
+    """
+
+    _result: dict[str, Any]
+
+    def __init__(self, result: dict[str, Any], key: FakeKey) -> None:
+        super().__init__(result)
+        self.key = key
 
     def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
-        _, headers, body = super().execute_result(context)
-        return 206, headers, body
+        params = context.response.params
+        part_number = params.get("PartNumber")
+        range_header = params.get("Range")
+        checksum_mode = params.get("ChecksumMode") == "ENABLED"
+
+        result = self._result
+        if part_number:
+            partial = self._select_part(result, part_number, checksum_mode)
+        elif range_header:
+            partial = self._select_range(result, range_header)
+        else:
+            partial = False
+
+        status, headers, body = super().execute_result(context)
+        return (206 if partial else status), headers, body
+
+    @staticmethod
+    def validate_parameters(part_number: int | None, range_header: str | None) -> None:
+        """
+        Reject requests that specify both PartNumber and Range.
+
+        S3 checks this before looking up the key (but after the bucket), and before
+        validating either value: even a Range that would otherwise be ignored is refused.
+        """
+        if part_number and range_header:
+            raise InvalidRequestError(
+                "Cannot specify both Range header and partNumber query parameter"
+            )
+
+    @staticmethod
+    def parse_range(range_header: str, length: int) -> tuple[int, int] | None:
+        """
+        Return the (first, last) byte positions requested by the Range header,
+        or None if the full object should be returned.
+        """
+        # Anything other than a single byte range (multiple ranges, other units,
+        # whitespace, or a malformed value) is ignored, and the full object returned.
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+        if not match:
+            return None
+        begin, end = [int(i) if i else None for i in match.groups()]
+        last = length - 1
+
+        if (begin is None and end == 0) or (begin is not None and begin > last):
+            raise InvalidRange(actual_size=str(length), range_requested=range_header)
+
+        if begin is not None:  # byte range
+            end = last if end is None else min(end, last)
+        elif end is not None:  # suffix byte range
+            begin = length - min(end, length)
+            end = last
+        else:
+            # Treat as non-range request
+            return None
+
+        if begin > min(end, last):
+            # Treat as non-range request if after the logic is applied, the start of the range is greater than the end
+            return None
+        return begin, end
+
+    def _select_part(
+        self, result: dict[str, Any], part_number: int, checksum_mode: bool
+    ) -> bool:
+        key = self.key
+        if not key.multipart:
+            # A regular object consists of a single part
+            if part_number > 1:
+                raise InvalidPartNumber(part_number, 1)
+            return self._select(result, 0, key.size - 1)
+
+        first, last = key.multipart.get_part_range(part_number)
+        result["PartsCount"] = key.multipart.parts_count
+        # The full-object checksum does not apply to a single part.
+        # AWS returns the part checksum for COMPOSITE checksums, and nothing for FULL_OBJECT checksums
+        self._drop_checksums(result)
+        if (
+            checksum_mode
+            and key.checksum_algorithm
+            and key.checksum_type == "COMPOSITE"
+        ):
+            algorithm = key.checksum_algorithm
+            part_value = key.value[first : last + 1]
+            result[f"Checksum{algorithm.upper()}"] = compute_checksum(
+                part_value, algorithm
+            ).decode()
+            result["ChecksumType"] = key.checksum_type
+        return self._select(result, first, last)
+
+    def _select_range(self, result: dict[str, Any], range_header: str) -> bool:
+        byte_range = self.parse_range(range_header, self.key.size)
+        if not byte_range:
+            return False
+        first, last = byte_range
+        if first > 0 or last < self.key.size - 1:
+            # range requests do not return the checksum
+            self._drop_checksums(result)
+        return self._select(result, first, last)
+
+    def _select(self, result: dict[str, Any], first: int, last: int) -> bool:
+        """Narrow the result to the bytes first-last; always True (the result is partial)."""
+        result["ContentRange"] = f"bytes {first}-{last}/{self.key.size}"
+        result["ContentLength"] = last - first + 1
+        if "Body" in result:
+            result["Body"] = result["Body"][first : last + 1]
+        return True
+
+    @staticmethod
+    def _drop_checksums(result: dict[str, Any]) -> None:
+        for member_name in [m for m in result if m.startswith("Checksum")]:
+            del result[member_name]
 
 
 class S3Response(BaseResponse):
@@ -1983,8 +2110,10 @@ class S3Response(BaseResponse):
 
         status_code, response_headers, response_content = self._send_response(response)
 
+        # HeadObject handles the Range itself, via RangedResult
         if (
             status_code == 200
+            and request.method != "HEAD"
             and "range" in request.headers
             and request.headers["range"] != ""
         ):
@@ -2056,9 +2185,6 @@ class S3Response(BaseResponse):
         elif method == "PUT":
             return self._key_response_put(query, key_name)
         elif method == "HEAD":
-            # return self.head_object(
-            #     bucket_name, query, key_name, headers=request.headers
-            # )
             return self.call_action()
         elif method == "DELETE":
             return self._key_response_delete(bucket_name, query, key_name)
@@ -2797,47 +2923,14 @@ class S3Response(BaseResponse):
         headers["content-length"] = str(len(body))
         return status, headers, body
 
-    def _get_range(self, length: int) -> tuple[int, int] | None:
-        """
-        Returns the (first, last) byte positions requested by the Range header,
-        or None if the full object should be returned.
-        """
-        range_header = self._get_param("Range")
-        if not range_header:
-            return None
-        last = length - 1
-
-        _, rspec = range_header.split("=")
-        if "," in rspec:
-            return None
-
-        try:
-            begin, end = [int(i) if i else None for i in rspec.split("-")]
-        except ValueError:
-            # if we can't parse the Range header, S3 just treat the request as a non-range request
-            return None
-
-        if (begin is None and end == 0) or (begin is not None and begin > last):
-            raise InvalidRange(actual_size=str(length), range_requested=range_header)
-
-        if begin is not None:  # byte range
-            end = last if end is None else min(end, last)
-        elif end is not None:  # suffix byte range
-            begin = length - min(end, length)
-            end = last
-        else:
-            # Treat as non-range request
-            return None
-
-        if begin > min(end, last):
-            # Treat as non-range request if after the logic is applied, the start of the range is greater than the end
-            return None
-        return begin, end
-
     def head_object(self) -> ActionResult:
         bucket_name = self._get_param("Bucket")
+        bucket = self.backend.get_bucket(bucket_name)
+        RangedResult.validate_parameters(
+            self._get_param("PartNumber"), self._get_param("Range")
+        )
         version_id = self._get_param("VersionId")
-        if version_id and not self.backend.get_bucket(bucket_name).is_versioned:
+        if version_id and not bucket.is_versioned:
             raise InvalidArgumentError(
                 "Invalid version id specified", "versionId", version_id
             )
@@ -2919,49 +3012,7 @@ class S3Response(BaseResponse):
         checksum_mode = self._get_param("ChecksumMode") == "ENABLED"
         if checksum_mode and key.checksum_algorithm:
             result[f"Checksum{key.checksum_algorithm.upper()}"] = key.checksum_value
-        part_number = self._get_param("PartNumber")
-        if part_number:
-            if key.multipart:
-                start, end = key.multipart.get_part_range(part_number)  # type: ignore[union-attr]
-                part_value = key.value[start : end + 1]
-                result["ContentRange"] = f"bytes {start}-{end}/{key.size}"
-                result["ContentLength"] = end - start + 1
-                result["PartsCount"] = key.multipart.parts_count  # type: ignore[union-attr]
-                # The full-object checksum does not apply to a single part.
-                # AWS returns the part checksum for COMPOSITE checksums, and nothing for FULL_OBJECT checksums
-                for member_name in list(result):
-                    if member_name.startswith("Checksum"):
-                        result.pop(member_name)
-                if (
-                    checksum_mode
-                    and key.checksum_algorithm
-                    and key.checksum_type == "COMPOSITE"
-                ):
-                    algorithm = key.checksum_algorithm
-                    result[f"Checksum{algorithm.upper()}"] = compute_checksum(
-                        part_value, algorithm
-                    ).decode()
-                    result["ChecksumType"] = key.checksum_type
-            else:
-                if part_number > 1:
-                    raise InvalidPartNumber(part_number, 1)
-                result["ContentRange"] = f"bytes 0-{key.size - 1}/{key.size}"
-            return PartialResult(result)
-
-        byte_range = self._get_range(key.size)
-        if byte_range:
-            begin, end = byte_range
-            if begin or end < key.size - 1:
-                # range requests do not return the checksum
-                for member_name in list(result):
-                    if member_name.startswith("Checksum"):
-                        result.pop(member_name)
-            result["ContentLength"] = (end - begin) + 1
-            result["ContentRange"] = f"bytes {begin}-{end}/{key.size}"
-            return PartialResult(result)
-        return ActionResult(result)
-
-        return ActionResult(result)
+        return RangedResult(result, key)
 
     def _process_lock_config_from_body(self) -> dict[str, Any]:
         try:
