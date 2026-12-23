@@ -2011,6 +2011,28 @@ def test_delete_versioned_bucket_returns_metadata(bucket_name=None):
     bucket = resource.Bucket(bucket_name)
     versions = bucket.object_versions
 
+    def assert_head_on_delete_marker_version(version_id):
+        # HeadObject with the VersionId of a DeleteMarker returns a 405
+        with pytest.raises(ClientError) as exc:
+            client.head_object(Bucket=bucket_name, Key="test1", VersionId=version_id)
+        err = exc.value.response
+        assert err["Error"] == {"Code": "405", "Message": "Method Not Allowed"}
+        assert err["ResponseMetadata"]["HTTPStatusCode"] == 405
+        headers = err["ResponseMetadata"]["HTTPHeaders"]
+        assert headers["x-amz-delete-marker"] == "true"
+        assert headers["x-amz-version-id"] == version_id
+        assert headers["allow"] == "DELETE"
+        assert headers["content-type"] == "application/xml"
+        assert "last-modified" in headers
+        assert "status" not in headers
+
+    def assert_head_on_object_version(version_id):
+        head = client.head_object(Bucket=bucket_name, Key="test1", VersionId=version_id)
+        assert head["ResponseMetadata"]["HTTPStatusCode"] == 200
+        assert head["VersionId"] == version_id
+        assert "DeleteMarker" not in head
+        assert "status" not in head["ResponseMetadata"]["HTTPHeaders"]
+
     enable_versioning(bucket_name, client)
 
     client.put_object(Bucket=bucket_name, Key="test1", Body=b"test1")
@@ -2032,17 +2054,9 @@ def test_delete_versioned_bucket_returns_metadata(bucket_name=None):
     # delete_marker_version.head() returns a 405
     for version in versions.filter(Prefix="test1"):
         if version.version_id == deleted_version_id:
-            with pytest.raises(ClientError) as exc:
-                version.head()
-            err = exc.value.response
-            assert err["Error"] == {"Code": "405", "Message": "Method Not Allowed"}
-            assert err["ResponseMetadata"]["HTTPStatusCode"] == 405
-            assert (
-                err["ResponseMetadata"]["HTTPHeaders"]["x-amz-delete-marker"] == "true"
-            )
-            assert err["ResponseMetadata"]["HTTPHeaders"]["allow"] == "DELETE"
+            assert_head_on_delete_marker_version(version.version_id)
         else:
-            assert version.head()["ResponseMetadata"]["HTTPStatusCode"] == 200
+            assert_head_on_object_version(version.version_id)
 
     # Note that delete_marker.head() returns a regular 404
     # i.e., without specifying the versionId
@@ -2051,10 +2065,14 @@ def test_delete_versioned_bucket_returns_metadata(bucket_name=None):
     err = exc.value.response
     assert err["Error"] == {"Code": "404", "Message": "Not Found"}
     assert err["ResponseMetadata"]["HTTPStatusCode"] == 404
-    assert err["ResponseMetadata"]["HTTPHeaders"]["x-amz-delete-marker"] == "true"
-    assert (
-        err["ResponseMetadata"]["HTTPHeaders"]["x-amz-version-id"] == deleted_version_id
-    )
+    headers = err["ResponseMetadata"]["HTTPHeaders"]
+    assert headers["x-amz-delete-marker"] == "true"
+    assert headers["x-amz-version-id"] == deleted_version_id
+    assert headers["content-type"] == "application/xml"
+    # Unlike the 405 above, the 404 has neither an Allow nor a Last-Modified header
+    assert "allow" not in headers
+    assert "last-modified" not in headers
+    assert "status" not in headers
 
     # Delete the same object gives a new version id
     del_mrk1 = client.delete_object(Bucket=bucket_name, Key="test1")
@@ -2073,17 +2091,9 @@ def test_delete_versioned_bucket_returns_metadata(bucket_name=None):
 
     for version in versions.filter(Prefix="test1"):
         if version.version_id == deleted_version_id:
-            with pytest.raises(ClientError) as exc:
-                version.head()
-            err = exc.value.response
-            assert err["Error"] == {"Code": "405", "Message": "Method Not Allowed"}
-            assert err["ResponseMetadata"]["HTTPStatusCode"] == 405
-            assert (
-                err["ResponseMetadata"]["HTTPHeaders"]["x-amz-delete-marker"] == "true"
-            )
-            assert err["ResponseMetadata"]["HTTPHeaders"]["allow"] == "DELETE"
+            assert_head_on_delete_marker_version(version.version_id)
         else:
-            assert version.head()["ResponseMetadata"]["HTTPStatusCode"] == 200
+            assert_head_on_object_version(version.version_id)
 
     # We now have only one DeleteMarker
     assert len(client.list_object_versions(Bucket=bucket_name)["DeleteMarkers"]) == 1
@@ -2100,12 +2110,22 @@ def test_delete_versioned_bucket_returns_metadata(bucket_name=None):
     assert len(client.list_object_versions(Bucket=bucket_name)["DeleteMarkers"]) == 1
     assert "Versions" not in client.list_object_versions(Bucket=bucket_name)
 
+    # HeadObject on the deleted version is a plain 404, without DeleteMarker headers
+    with pytest.raises(ClientError) as exc:
+        client.head_object(
+            Bucket=bucket_name, Key="test1", VersionId=actual_version["VersionId"]
+        )
+    err = exc.value.response
+    assert err["Error"] == {"Code": "404", "Message": "Not Found"}
+    assert err["ResponseMetadata"]["HTTPStatusCode"] == 404
+    headers = err["ResponseMetadata"]["HTTPHeaders"]
+    assert "x-amz-delete-marker" not in headers
+    assert "x-amz-version-id" not in headers
+    assert "status" not in headers
+
     # Because we only have DeleteMarkers, we can not call `head()` on any of othem
     for version in versions.filter(Prefix="test1"):
-        with pytest.raises(ClientError) as exc:
-            version.head()
-        err = exc.value.response
-        assert err["Error"] == {"Code": "405", "Message": "Method Not Allowed"}
+        assert_head_on_delete_marker_version(version.version_id)
 
     # Delete the last marker
     del_mrk4 = client.delete_object(

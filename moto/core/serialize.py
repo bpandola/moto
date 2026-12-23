@@ -1249,6 +1249,8 @@ class S3Serializer(RestXMLSerializer):
     ) -> ResponseDict:
         error_wrapper = {"Error": serialized_error}
         resp["body"] = self._serialize_body(error_wrapper)
+        if self.operation_model.http_trait.method == "HEAD":
+            resp["body"] = ""
         status_code = shape.metadata.get("error", {}).get(
             "httpStatusCode", self.DEFAULT_ERROR_RESPONSE_CODE
         )

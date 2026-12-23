@@ -13,7 +13,7 @@ from moto import settings
 from moto.core.common_types import TYPE_RESPONSE
 from moto.core.mime_types import APP_XML
 from moto.core.request import Request
-from moto.core.responses import ActionResult, BaseResponse, EmptyResult, ActionContext
+from moto.core.responses import ActionContext, ActionResult, BaseResponse, EmptyResult
 from moto.core.utils import (
     ALT_DOMAIN_SUFFIXES,
     ensure_boolean,
@@ -42,6 +42,7 @@ from .exceptions import (
     HeadOnDeleteMarker,
     IllegalLocationConstraintException,
     IncompatibleLocationConstraintException,
+    InvalidArgumentError,
     InvalidContinuationToken,
     InvalidLocationConstraintException,
     InvalidMaxPartArgument,
@@ -49,6 +50,7 @@ from .exceptions import (
     InvalidNamespaceHeaderException,
     InvalidNotificationARN,
     InvalidObjectState,
+    InvalidPartNumber,
     InvalidPartOrder,
     InvalidRange,
     LockNotEnabled,
@@ -194,14 +196,46 @@ def parse_key_name(pth: str) -> str:
     # strip the first '/' left by urlparse
     return pth[1:] if pth.startswith("/") else pth
 
+
 class NotModified(ActionResult):
     """A 304 Not Modified response, which never has a body."""
 
-    def __init__(self) -> None:
-        super().__init__(None)
+    def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
+        _, headers, __ = super().execute_result(context)
+        return 304, headers, ""
+
+
+class NotFound(ActionResult):
+    """A modeled 404 Not Found response."""
+
+    def __init__(self, result: object = None) -> None:
+        super().__init__(result)
 
     def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
-        return 304, {}, ""
+        _, headers, body = super().execute_result(context)
+        return 404, headers, body
+
+
+class NotAllowed(ActionResult):
+    """A modeled 405 Method Not Allowed response."""
+
+    def __init__(self, result: object, allowed: list[str]) -> None:
+        super().__init__(result)
+        self.allowed = allowed
+
+    def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
+        _, headers, __ = super().execute_result(context)
+        headers.update({"Allow": ",".join(self.allowed)})
+        return 405, headers, ""
+
+
+class PartialResult(ActionResult):
+    """A 206 Partial Content response to a ranged or part-number request."""
+
+    def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
+        _, headers, body = super().execute_result(context)
+        return 206, headers, body
+
 
 class S3Response(BaseResponse):
     use_raw_body = True
@@ -244,6 +278,7 @@ class S3Response(BaseResponse):
             )
 
     def _authenticate_and_authorize_normal_action(self, resource: str = "*") -> None:
+        # This is overridden for methods that flow through BaseResponse.call_action()
         api_to_iam = {
             "HeadObject": "GetObject",
         }
@@ -257,7 +292,13 @@ class S3Response(BaseResponse):
         self.automated_parameter_parsing = True
         self.parse_parameters(self.request)
         try:
-            return super().call_action()
+            status, headers, body = super().call_action()
+            # BaseResponse.call_action() passes the status code along in a
+            # "status" header; S3 never returns such a header.
+            # TODO: We probably need to get rid of this for all responses,
+            # but I'm keeping this localized for now in case of Chesterton's Fence.
+            headers.pop("status", None)
+            return status, headers, body
         finally:
             self.automated_parameter_parsing = False
 
@@ -2756,124 +2797,171 @@ class S3Response(BaseResponse):
         headers["content-length"] = str(len(body))
         return status, headers, body
 
-    def head_object(
-        self,
-        # bucket_name: str,
-        # query: dict[str, Any],
-        # key_name: str,
-        # headers: dict[str, Any],
-    ) -> TYPE_RESPONSE:
-        bucket_name = self._get_param("Bucket")
-        key_name = self._get_param("Key")
-        self._set_action("KEY", "HEAD", self.querystring)
-        self._authenticate_and_authorize_s3_action(
-            bucket_name=bucket_name, key_name=key_name
-        )
+    def _get_range(self, length: int) -> tuple[int, int] | None:
+        """
+        Returns the (first, last) byte positions requested by the Range header,
+        or None if the full object should be returned.
+        """
+        range_header = self._get_param("Range")
+        if not range_header:
+            return None
+        last = length - 1
 
-        response_headers: dict[str, Any] = {}
+        _, rspec = range_header.split("=")
+        if "," in rspec:
+            return None
+
+        try:
+            begin, end = [int(i) if i else None for i in rspec.split("-")]
+        except ValueError:
+            # if we can't parse the Range header, S3 just treat the request as a non-range request
+            return None
+
+        if (begin is None and end == 0) or (begin is not None and begin > last):
+            raise InvalidRange(actual_size=str(length), range_requested=range_header)
+
+        if begin is not None:  # byte range
+            end = last if end is None else min(end, last)
+        elif end is not None:  # suffix byte range
+            begin = length - min(end, length)
+            end = last
+        else:
+            # Treat as non-range request
+            return None
+
+        if begin > min(end, last):
+            # Treat as non-range request if after the logic is applied, the start of the range is greater than the end
+            return None
+        return begin, end
+
+    def head_object(self) -> ActionResult:
+        bucket_name = self._get_param("Bucket")
         version_id = self._get_param("VersionId")
         if version_id and not self.backend.get_bucket(bucket_name).is_versioned:
-            return 400, response_headers, ""
+            raise InvalidArgumentError(
+                "Invalid version id specified", "versionId", version_id
+            )
+        key_name = self._get_param("Key")
+        try:
+            key = self.backend.head_object(bucket_name, key_name, version_id=version_id)
+        except HeadOnDeleteMarker as exc:
+            res = {
+                "DeleteMarker": True,
+                "VersionId": version_id if version_id else exc.marker.version_id,
+                # AWS sends the error content type, even though HEAD has no body.
+                "ContentType": APP_XML,
+            }
+            if version_id is None:
+                return NotFound(res)
+            res["Last-Modified"] = exc.marker.last_modified
+            return NotAllowed(res, allowed=["DELETE"])
+        if not key:
+            raise MissingKey(key_name)
 
-        part_number = self._get_param("PartNumber")
-        if part_number:
-            part_number = int(part_number)
-
-        checksum_mode = self._get_param("ChecksumMode") == "ENABLED"
         if_modified_since = self._get_param("IfModifiedSince", None)
         if_match = self._get_param("IfMatch", None)
         if_none_match = self._get_param("IfNoneMatch", None)
         if_unmodified_since = self._get_param("IfUnmodifiedSince", None)
-
-        try:
-            key = self.backend.head_object(bucket_name, key_name, version_id=version_id)
-        except HeadOnDeleteMarker as exc:
-            headers = {
-                "x-amz-delete-marker": "true",
-                "x-amz-version-id": version_id,
-                "content-type": APP_XML,
-            }
-            if version_id:
-                headers["allow"] = "DELETE"
-                return 405, headers, "Method Not Allowed"
-            else:
-                headers["x-amz-version-id"] = exc.marker.version_id
-                return 404, headers, "Not Found"
-        if key:
-            response_headers.update(key.metadata)
-            response_headers.update(key.response_dict)
-            response_headers.update({"Accept-Ranges": "bytes"})
-
-            if if_unmodified_since:
-                if key.last_modified.replace(microsecond=0) > if_unmodified_since:
-                    raise PreconditionFailed("If-Unmodified-Since")
-            if if_match and key.etag != if_match:
-                raise PreconditionFailed("If-Match")
-
-            if if_modified_since:
-                if key.last_modified.replace(microsecond=0) <= if_modified_since:
-                    return NotModified()
-            if if_none_match and key.etag == if_none_match:
-                return NotModified()
-
-            if checksum_mode and key.checksum_algorithm:
-                response_headers[f"x-amz-checksum-{key.checksum_algorithm.lower()}"] = (
-                    key.checksum_value
-                )
-
-            if part_number:
-                if key.multipart:
-                    self._set_multipart_part_headers(
-                        key, part_number, response_headers, checksum_mode
-                    )
-                else:
-                    if part_number > 1:
-                        raise RangeNotSatisfiable
-                    response_headers["content-range"] = (
-                        f"bytes 0-{key.size - 1}/{key.size}"
-                    )
-                return 206, response_headers, ""
-
-            result: dict[str, Any] = {
-                "AcceptRanges": "bytes",
-                "Restore": RestoreHeader.from_key(key)
-                if RestoreHeader.is_needed(key)
-                else None,
-                "LastModified": key.last_modified,
-                "ContentLength": key.size,
+        if if_unmodified_since:
+            if key.last_modified.replace(microsecond=0) > if_unmodified_since:
+                raise PreconditionFailed("If-Unmodified-Since")
+        if if_match and key.etag != if_match:
+            raise PreconditionFailed("If-Match")
+        modified = True
+        if if_modified_since:
+            if key.last_modified.replace(microsecond=0) <= if_modified_since:
+                modified = False
+        if if_none_match and key.etag == if_none_match:
+            modified = False
+        if not modified:
+            not_modified_result = {
                 "ETag": key.etag,
-                "VersionId": key.version_id if key._is_versioned else None,
-                "CacheControl": key._metadata.get("cache-control"),
-                "ContentDisposition": key._metadata.get("content-disposition"),
-                "ContentEncoding": key._metadata.get("content-encoding"),
-                "ContentLanguage": key._metadata.get("content-language"),
-                "ContentType": key._metadata.get("content-type"),
-                "Expires": key._metadata.get("expires"),
-                "WebsiteRedirectLocation": key.website_redirect_location,
-                "ServerSideEncryption": key.encryption,
-                "Metadata": {
-                    k[11:]: v
-                    for k, v in key.metadata.items()
-                    if k.startswith("x-amz-meta-")
-                },
-                "SSEKMSKeyId": key.kms_key_id if key.encryption == "aws:kms" else None,
-                "BucketKeyEnabled": str(key.bucket_key_enabled).lower() == "true"
-                if key.encryption == "aws:kms" and key.bucket_key_enabled is not None
-                else None,
-                "StorageClass": key.storage_class
-                if key.storage_class != "STANDARD"
-                else None,
-                "TagCount": len(self.backend.get_object_tagging(key)["Tags"]) or None,
-                "ObjectLockMode": key.lock_mode,
-                "ObjectLockRetainUntilDate": key.lock_until,
-                "ObjectLockLegalHoldStatus": key.lock_legal_status,
+                "Last-Modified": key.last_modified,
             }
-            if checksum_mode and key.checksum_algorithm:
-                result[f"Checksum{key.checksum_algorithm.upper()}"] = key.checksum_value
-            status, resp_headers, resp_body = self.serialized(ActionResult(result))
-            return status, resp_headers, resp_body
-        else:
-            return 404, response_headers, ""
+            if key._is_versioned:
+                not_modified_result["VersionId"] = key.version_id
+            return NotModified(not_modified_result)
+
+        result: dict[str, Any] = {
+            "AcceptRanges": "bytes",
+            "Restore": RestoreHeader.from_key(key)
+            if RestoreHeader.is_needed(key)
+            else None,
+            "LastModified": key.last_modified,
+            "ContentLength": key.size,
+            "ETag": key.etag,
+            "VersionId": key.version_id if key._is_versioned else None,
+            "CacheControl": key._metadata.get("cache-control"),
+            "ContentDisposition": key._metadata.get("content-disposition"),
+            "ContentEncoding": key._metadata.get("content-encoding"),
+            "ContentLanguage": key._metadata.get("content-language"),
+            "ContentType": key._metadata.get("content-type"),
+            "Expires": key._metadata.get("expires"),
+            "WebsiteRedirectLocation": key.website_redirect_location,
+            "ServerSideEncryption": key.encryption,
+            "Metadata": {
+                k[11:]: v
+                for k, v in key.metadata.items()
+                if k.startswith("x-amz-meta-")
+            },
+            "SSEKMSKeyId": key.kms_key_id if key.encryption == "aws:kms" else None,
+            "BucketKeyEnabled": str(key.bucket_key_enabled).lower() == "true"
+            if key.encryption == "aws:kms" and key.bucket_key_enabled is not None
+            else None,
+            "StorageClass": key.storage_class
+            if key.storage_class != "STANDARD"
+            else None,
+            "TagCount": len(self.backend.get_object_tagging(key)["Tags"]) or None,
+            "ObjectLockMode": key.lock_mode,
+            "ObjectLockRetainUntilDate": key.lock_until,
+            "ObjectLockLegalHoldStatus": key.lock_legal_status,
+        }
+        checksum_mode = self._get_param("ChecksumMode") == "ENABLED"
+        if checksum_mode and key.checksum_algorithm:
+            result[f"Checksum{key.checksum_algorithm.upper()}"] = key.checksum_value
+        part_number = self._get_param("PartNumber")
+        if part_number:
+            if key.multipart:
+                start, end = key.multipart.get_part_range(part_number)  # type: ignore[union-attr]
+                part_value = key.value[start : end + 1]
+                result["ContentRange"] = f"bytes {start}-{end}/{key.size}"
+                result["ContentLength"] = end - start + 1
+                result["PartsCount"] = key.multipart.parts_count  # type: ignore[union-attr]
+                # The full-object checksum does not apply to a single part.
+                # AWS returns the part checksum for COMPOSITE checksums, and nothing for FULL_OBJECT checksums
+                for member_name in list(result):
+                    if member_name.startswith("Checksum"):
+                        result.pop(member_name)
+                if (
+                    checksum_mode
+                    and key.checksum_algorithm
+                    and key.checksum_type == "COMPOSITE"
+                ):
+                    algorithm = key.checksum_algorithm
+                    result[f"Checksum{algorithm.upper()}"] = compute_checksum(
+                        part_value, algorithm
+                    ).decode()
+                    result["ChecksumType"] = key.checksum_type
+            else:
+                if part_number > 1:
+                    raise InvalidPartNumber(part_number, 1)
+                result["ContentRange"] = f"bytes 0-{key.size - 1}/{key.size}"
+            return PartialResult(result)
+
+        byte_range = self._get_range(key.size)
+        if byte_range:
+            begin, end = byte_range
+            if begin or end < key.size - 1:
+                # range requests do not return the checksum
+                for member_name in list(result):
+                    if member_name.startswith("Checksum"):
+                        result.pop(member_name)
+            result["ContentLength"] = (end - begin) + 1
+            result["ContentRange"] = f"bytes {begin}-{end}/{key.size}"
+            return PartialResult(result)
+        return ActionResult(result)
+
+        return ActionResult(result)
 
     def _process_lock_config_from_body(self) -> dict[str, Any]:
         try:
