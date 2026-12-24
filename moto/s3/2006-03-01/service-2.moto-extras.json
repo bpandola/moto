@@ -280,6 +280,11 @@
         "error": {"httpStatusCode": 403},
         "exception": true
       },
+      "Expires": {
+        "type": "timestamp",
+        "timestampFormat": "rfc822",
+        "documentation": "Overridden because AWS marks this as a string so Moto's Python datetime doesn't get converted correctly."
+      },
       "InvalidAccessKeyId": {
         "type": "structure",
         "members": {

@@ -1,4 +1,3 @@
-import datetime
 import io
 import re
 import urllib.parse
@@ -20,7 +19,6 @@ from moto.core.utils import (
     ensure_boolean,
     extract_region_from_aws_authorization,
     path_url,
-    rfc_1123_datetime,
     str_to_rfc_1123_datetime,
 )
 from moto.s3bucket_path.utils import (
@@ -2899,9 +2897,6 @@ class S3Response(BaseResponse):
             result["ChecksumType"] = key.checksum_type or "FULL_OBJECT"
         for param_name, member_name in RESPONSE_OVERRIDES.items():
             override = self._get_param(param_name)
-            if isinstance(override, datetime.datetime):
-                # ResponseExpires is a timestamp, but the Expires member is a string
-                override = rfc_1123_datetime(override)
             if override:
                 result[member_name] = override
         if include_body:
