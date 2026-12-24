@@ -3467,6 +3467,231 @@ def test_head_object_with_range_header(bucket_name=None):
         assert "Range Not Satisfiable" in err["Message"]
 
 
+def _get_or_head_object(client, operation, **kwargs):
+    """Call GetObject/HeadObject, reading the Body of a GetObject response."""
+    resp = getattr(client, operation)(**kwargs)
+    if "Body" in resp:
+        resp["Body"].read()
+    return resp
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_get_and_head_object_response_overrides(bucket_name=None):
+    # The response-* parameters override the matching response headers,
+    # for HeadObject as well as GetObject
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    client.put_object(Bucket=bucket_name, Key="f1", Body=b"f1")
+
+    for operation in ["get_object", "head_object"]:
+        resp = _get_or_head_object(
+            client,
+            operation,
+            Bucket=bucket_name,
+            Key="f1",
+            ResponseCacheControl="no-cache",
+            ResponseContentDisposition="inline",
+            ResponseContentEncoding="identity",
+            ResponseContentLanguage="en",
+            ResponseContentType="text/plain",
+            ResponseExpires="Wed, 01 Jan 2031 00:00:00 GMT",
+        )
+        headers = resp["ResponseMetadata"]["HTTPHeaders"]
+        assert headers["cache-control"] == "no-cache"
+        assert headers["content-disposition"] == "inline"
+        assert headers["content-encoding"] == "identity"
+        assert headers["content-language"] == "en"
+        assert headers["content-type"] == "text/plain"
+        assert headers["expires"] == "Wed, 01 Jan 2031 00:00:00 GMT"
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_get_and_head_object_with_checksum_mode(bucket_name=None):
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    client.put_object(
+        Bucket=bucket_name, Key="single", Body=b"hello", ChecksumAlgorithm="SHA256"
+    )
+    upload = client.create_multipart_upload(
+        Bucket=bucket_name, Key="multi", ChecksumAlgorithm="CRC32"
+    )
+    parts = []
+    for part_number, body in [(1, b"a" * (5 * 1024 * 1024)), (2, b"b" * 10)]:
+        part = client.upload_part(
+            Bucket=bucket_name,
+            Key="multi",
+            UploadId=upload["UploadId"],
+            PartNumber=part_number,
+            Body=body,
+            ChecksumAlgorithm="CRC32",
+        )
+        parts.append(
+            {
+                "PartNumber": part_number,
+                "ETag": part["ETag"],
+                "ChecksumCRC32": part["ChecksumCRC32"],
+            }
+        )
+    completed = client.complete_multipart_upload(
+        Bucket=bucket_name,
+        Key="multi",
+        UploadId=upload["UploadId"],
+        MultipartUpload={"Parts": parts},
+    )
+
+    for operation in ["get_object", "head_object"]:
+        # The checksum of a single-part upload is a FULL_OBJECT checksum
+        resp = _get_or_head_object(
+            client, operation, Bucket=bucket_name, Key="single", ChecksumMode="ENABLED"
+        )
+        assert resp["ChecksumSHA256"] == "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="
+        assert resp["ChecksumType"] == "FULL_OBJECT"
+        headers = resp["ResponseMetadata"]["HTTPHeaders"]
+        # Request headers that were stored with the object are not returned
+        assert "x-amz-sdk-checksum-algorithm" not in headers
+        assert "x-amz-checksum-algorithm" not in headers
+        assert "x-amz-content-sha256" not in headers
+
+        # The checksum of a multipart upload is qualified with the number of parts
+        resp = _get_or_head_object(
+            client, operation, Bucket=bucket_name, Key="multi", ChecksumMode="ENABLED"
+        )
+        assert resp["ChecksumCRC32"] == completed["ChecksumCRC32"]
+        assert resp["ChecksumCRC32"].endswith("-2")
+        assert resp["ChecksumType"] == "COMPOSITE"
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_get_and_head_object_conditional_requests(bucket_name=None):
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    put = client.put_object(Bucket=bucket_name, Key="f1", Body=b"f1")
+    etag = put["ETag"]
+    last_modified = client.head_object(Bucket=bucket_name, Key="f1")["LastModified"]
+
+    for operation in ["get_object", "head_object"]:
+        # The ETag can be given with or without the surrounding quotes
+        for if_match in [etag, etag.strip('"')]:
+            resp = _get_or_head_object(
+                client, operation, Bucket=bucket_name, Key="f1", IfMatch=if_match
+            )
+            assert resp["ResponseMetadata"]["HTTPStatusCode"] == 200
+
+        for if_none_match in [etag, etag.strip('"')]:
+            with pytest.raises(ClientError) as exc:
+                _get_or_head_object(
+                    client,
+                    operation,
+                    Bucket=bucket_name,
+                    Key="f1",
+                    IfNoneMatch=if_none_match,
+                )
+            err = exc.value.response
+            assert err["Error"] == {"Code": "304", "Message": "Not Modified"}
+            assert err["ResponseMetadata"]["HTTPStatusCode"] == 304
+            # A 304 only describes the object version
+            headers = err["ResponseMetadata"]["HTTPHeaders"]
+            assert headers["etag"] == etag
+            assert headers["last-modified"] == last_modified.strftime(
+                "%a, %d %b %Y %H:%M:%S GMT"
+            )
+            assert "content-type" not in headers
+            assert "x-amz-version-id" not in headers
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_get_and_head_object_version_id_in_unversioned_bucket(bucket_name=None):
+    # A bucket that has never been versioned only knows the "null" version
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    client.put_object(Bucket=bucket_name, Key="f1", Body=b"f1")
+
+    for operation in ["get_object", "head_object"]:
+        resp = _get_or_head_object(
+            client, operation, Bucket=bucket_name, Key="f1", VersionId="null"
+        )
+        assert resp["ResponseMetadata"]["HTTPStatusCode"] == 200
+        assert "VersionId" not in resp
+
+    with pytest.raises(ClientError) as exc:
+        client.get_object(Bucket=bucket_name, Key="f1", VersionId="abc")
+    err = exc.value.response
+    assert err["ResponseMetadata"]["HTTPStatusCode"] == 400
+    assert err["Error"]["Code"] == "InvalidArgument"
+    assert err["Error"]["Message"] == "Invalid version id specified"
+    assert err["Error"]["ArgumentName"] == "versionId"
+    assert err["Error"]["ArgumentValue"] == "abc"
+
+    # HeadObject has no body, so only the status code shows
+    with pytest.raises(ClientError) as exc:
+        client.head_object(Bucket=bucket_name, Key="f1", VersionId="abc")
+    err = exc.value.response
+    assert err["ResponseMetadata"]["HTTPStatusCode"] == 400
+    assert err["Error"] == {"Code": "400", "Message": "Bad Request"}
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_get_and_head_object_version_id_in_suspended_bucket(bucket_name=None):
+    # Versions created while versioning was enabled can still be retrieved
+    # once versioning is suspended
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    enable_versioning(bucket_name, client)
+    version_id = client.put_object(Bucket=bucket_name, Key="f1", Body=b"v1")[
+        "VersionId"
+    ]
+    client.put_bucket_versioning(
+        Bucket=bucket_name, VersioningConfiguration={"Status": "Suspended"}
+    )
+    client.put_object(Bucket=bucket_name, Key="f1", Body=b"v2")
+
+    for operation in ["get_object", "head_object"]:
+        resp = _get_or_head_object(
+            client, operation, Bucket=bucket_name, Key="f1", VersionId=version_id
+        )
+        assert resp["ResponseMetadata"]["HTTPStatusCode"] == 200
+        assert resp["VersionId"] == version_id
+        assert resp["ContentLength"] == 2
+
+    resp = client.get_object(Bucket=bucket_name, Key="f1", VersionId=version_id)
+    assert resp["Body"].read() == b"v1"
+
+
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_get_and_head_object_return_cors_headers(bucket_name=None):
+    client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    origin = "https://example.com"
+    client.put_bucket_cors(
+        Bucket=bucket_name,
+        CORSConfiguration={
+            "CORSRules": [
+                {
+                    "AllowedOrigins": [origin],
+                    "AllowedMethods": ["GET", "HEAD"],
+                    "ExposeHeaders": ["ETag"],
+                    "MaxAgeSeconds": 300,
+                }
+            ]
+        },
+    )
+    client.put_object(Bucket=bucket_name, Key="f1", Body=b"f1")
+
+    def add_origin(request, **kwargs):
+        request.headers["Origin"] = origin
+
+    client.meta.events.register("before-sign.s3.GetObject", add_origin)
+    client.meta.events.register("before-sign.s3.HeadObject", add_origin)
+
+    for operation in ["get_object", "head_object"]:
+        resp = _get_or_head_object(client, operation, Bucket=bucket_name, Key="f1")
+        headers = resp["ResponseMetadata"]["HTTPHeaders"]
+        assert headers["access-control-allow-origin"] == origin
+        assert headers["access-control-allow-methods"] == "GET, HEAD"
+        assert headers["access-control-expose-headers"] == "ETag"
+        assert headers["access-control-max-age"] == "300"
+
+
 @s3_aws_verified
 @pytest.mark.aws_verified
 def test_head_object_with_part_number_and_range(bucket_name=None):

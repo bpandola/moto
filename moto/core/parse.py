@@ -458,7 +458,13 @@ class BaseRestParser(RequestParser):
                     response["body"] and value == {} and isinstance(self, RestXMLParser)
                 ):
                     final_parsed[payload_member_name] = value
-        else:
+        elif any(
+            "location" not in member_shape.serialization
+            for member_shape in member_shapes.values()
+        ):
+            # Only parse the body if some member is located there: a request whose
+            # members are all in the URI, headers or querystring (e.g. S3 GetObject)
+            # may still carry a body, which the service ignores.
             original_parsed = self._initial_body_parse(response["body"])
             body_parsed = self._parse_shape(shape, original_parsed)
             final_parsed.update(body_parsed)

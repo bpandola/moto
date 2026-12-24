@@ -2373,6 +2373,9 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         existing_keys = bucket.keys.getlist(key_name, [])
         if bucket.is_versioned:
             keys = existing_keys + [new_key]
+        elif bucket.versioning_status == "Suspended":
+            # Only the "null" version is replaced: earlier versions are kept
+            keys = [k for k in existing_keys if k.version_id != "null"] + [new_key]
         else:
             keys = [new_key]
         bucket.keys.setlist(key_name, keys)
@@ -2752,6 +2755,9 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
             kms_key_id=multipart.kms_key_id,
         )
         key.set_metadata(multipart.metadata)
+        key.website_redirect_location = multipart.metadata.get(
+            "x-amz-website-redirect-location"
+        )
 
         if checksum_details:
             key.checksum_algorithm = multipart.metadata.get("x-amz-checksum-algorithm")

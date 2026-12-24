@@ -1,3 +1,4 @@
+import datetime
 import io
 import re
 import urllib.parse
@@ -19,6 +20,7 @@ from moto.core.utils import (
     ensure_boolean,
     extract_region_from_aws_authorization,
     path_url,
+    rfc_1123_datetime,
     str_to_rfc_1123_datetime,
 )
 from moto.s3bucket_path.utils import (
@@ -73,7 +75,6 @@ from .exceptions import (
     ObjectNotInActiveTierError,
     OwnershipControlsNotFoundError,
     PreconditionFailed,
-    RangeNotSatisfiable,
     ReplicationConfigurationNotFoundError,
     S3AclAndGrantError,
     S3ClientError,
@@ -183,13 +184,14 @@ ACTION_MAP = {
     },
 }
 
-ALLOWED_HEADER_OVERRIDES = {
-    "response-content-type": "content-type",
-    "response-content-language": "Content-Language",
-    "response-expires": "Expires",
-    "response-cache-control": "Cache-Control",
-    "response-content-disposition": "Content-Disposition",
-    "response-content-encoding": "Content-Encoding",
+# GetObject/HeadObject request members that override the matching response members
+RESPONSE_OVERRIDES = {
+    "ResponseCacheControl": "CacheControl",
+    "ResponseContentDisposition": "ContentDisposition",
+    "ResponseContentEncoding": "ContentEncoding",
+    "ResponseContentLanguage": "ContentLanguage",
+    "ResponseContentType": "ContentType",
+    "ResponseExpires": "Expires",
 }
 
 
@@ -411,9 +413,10 @@ class S3Response(BaseResponse):
         }
         api_action = self._get_action()
         self.data["Action"] = api_to_iam.get(api_action, api_action)
-        bucket = self._get_param("Bucket")
-        key = self._get_param("Key")
-        self._authenticate_and_authorize_s3_action(bucket, key)
+        # The Bucket parameter may name an access point: use the bucket it resolves to
+        self._authenticate_and_authorize_s3_action(
+            self.bucket_name, self._get_param("Key")
+        )
 
     def call_action(self) -> TYPE_RESPONSE:
         self.automated_parameter_parsing = True
@@ -425,6 +428,8 @@ class S3Response(BaseResponse):
             # TODO: We probably need to get rid of this for all responses,
             # but I'm keeping this localized for now in case of Chesterton's Fence.
             headers.pop("status", None)
+            # CORS headers are not part of the operation models
+            headers.update(self._get_cors_headers_other())
             return status, headers, body
         finally:
             self.automated_parameter_parsing = False
@@ -2004,58 +2009,6 @@ class S3Response(BaseResponse):
             )
         )
 
-    def _handle_range_header(
-        self, request: Any, response_headers: dict[str, Any], response_content: Any
-    ) -> TYPE_RESPONSE:
-        if request.method == "HEAD":
-            length = int(response_headers["Content-Length"])
-        else:
-            length = len(response_content)
-        last = length - 1
-
-        _, rspec = request.headers.get("range").split("=")
-        if "," in rspec:
-            return 200, response_headers, response_content
-
-        try:
-            begin, end = [int(i) if i else None for i in rspec.split("-")]
-        except ValueError:
-            # if we can't parse the Range header, S3 just treat the request as a non-range request
-            return 200, response_headers, response_content
-
-        if (begin is None and end == 0) or (begin is not None and begin > last):
-            if request.method == "HEAD":
-                return 416, {"Content-Type": APP_XML}, b""
-            raise InvalidRange(
-                actual_size=str(length), range_requested=request.headers.get("range")
-            )
-
-        if begin is not None:  # byte range
-            end = last if end is None else min(end, last)
-        elif end is not None:  # suffix byte range
-            begin = length - min(end, length)
-            end = last
-        else:
-            # Treat as non-range request
-            return 200, response_headers, response_content
-
-        if begin > min(end, last):
-            # Treat as non-range request if after the logic is applied, the start of the range is greater than the end
-            return 200, response_headers, response_content
-
-        if begin or end < last:
-            # range requests do not return the checksum
-            for key in [h for h in response_headers if h.startswith("x-amz-checksum-")]:
-                del response_headers[key]
-
-        response_headers["content-range"] = f"bytes {begin}-{end}/{length}"
-        content = response_content[begin : end + 1]
-        if request.method == "HEAD":
-            response_headers["content-length"] = str((end - begin) + 1)
-        else:
-            response_headers["content-length"] = str(len(content))
-        return 206, response_headers, content
-
     def _handle_v4_chunk_signatures(self, body: bytes, content_length: int) -> bytes:
         body_io = io.BytesIO(body)
         new_body = bytearray(content_length)
@@ -2108,22 +2061,7 @@ class S3Response(BaseResponse):
         except S3ClientError as s3error:
             response = self.serialized(ActionResult(s3error))
 
-        status_code, response_headers, response_content = self._send_response(response)
-
-        # HeadObject handles the Range itself, via RangedResult
-        if (
-            status_code == 200
-            and request.method != "HEAD"
-            and "range" in request.headers
-            and request.headers["range"] != ""
-        ):
-            try:
-                return self._handle_range_header(
-                    request, response_headers, response_content
-                )
-            except S3ClientError as s3error:
-                return self.serialized(ActionResult(s3error))
-        return status_code, response_headers, response_content
+        return self._send_response(response)
 
     def _key_response(self, request: Any, full_url: str) -> TYPE_RESPONSE:
         parsed_url = urlparse(full_url)
@@ -2199,115 +2137,35 @@ class S3Response(BaseResponse):
             )
 
     def _key_response_get(self, query: dict[str, Any], key_name: str) -> TYPE_RESPONSE:
-        self._set_action("KEY", "GET", query)
-        self._authenticate_and_authorize_s3_action(
-            bucket_name=self.bucket_name, key_name=key_name
-        )
-
-        if query.get("uploadId"):
-            return self.list_parts()
-
-        if "acl" in query:
-            return self.get_object_acl()
-        if "tagging" in query:
-            return self.get_object_tagging()
-        if "legal-hold" in query:
-            return self.get_object_legal_hold()
-        if "attributes" in query:
-            return self.get_object_attributes()
-
-        return self.get_object()
-
-    @staticmethod
-    def _set_multipart_part_headers(
-        key: FakeKey,
-        part_number: int,
-        response_headers: dict[str, Any],
-        checksum_mode: bool,
-    ) -> bytes:
-        """
-        Set the headers for a GetObject/HeadObject request for a single part of a multipart object.
-        Returns the value of the requested part.
-        """
-        start, end = key.multipart.get_part_range(part_number)  # type: ignore[union-attr]
-        part_value = key.value[start : end + 1]
-        response_headers["content-range"] = f"bytes {start}-{end}/{key.size}"
-        response_headers["content-length"] = str(end - start + 1)
-        response_headers["x-amz-mp-parts-count"] = str(key.multipart.parts_count)  # type: ignore[union-attr]
-        # The full-object checksum does not apply to a single part.
-        # AWS returns the part checksum for COMPOSITE checksums, and nothing for FULL_OBJECT checksums
-        for header in [h for h in response_headers if h.startswith("x-amz-checksum-")]:
-            del response_headers[header]
-        if (
-            checksum_mode
-            and key.checksum_algorithm
-            and key.checksum_type == "COMPOSITE"
-        ):
-            algorithm = key.checksum_algorithm
-            response_headers[f"x-amz-checksum-{algorithm.lower()}"] = compute_checksum(
-                part_value, algorithm
-            ).decode()
-            response_headers["x-amz-checksum-type"] = key.checksum_type
-        return part_value
-
-    def get_object(self) -> TYPE_RESPONSE:
-        key, not_modified = self._get_key()
-        response_headers = self._get_cors_headers_other()
-
-        if key.version_id != "null":
-            response_headers["x-amz-version-id"] = key.version_id
-
-        response_headers.update(key.response_dict)
-
-        if not_modified:
-            # Real S3 omits any content-* headers for a 304
-            for header in list(response_headers.keys()):
-                if header.startswith("content-"):
-                    response_headers.pop(header)
-            return 304, response_headers, "Not Modified"
-
-        # set the checksum after not_modified has been checked
-        if (
-            self.headers.get("x-amz-checksum-mode") == "ENABLED"
-            and key.checksum_algorithm
-        ):
-            qualified_checksum = key.checksum_value
-            if key.checksum_type == "COMPOSITE":
-                qualified_checksum = f"{key.checksum_value}-{key.checksum_parts}"
-
-            response_headers[f"x-amz-checksum-{key.checksum_algorithm.lower()}"] = (
-                qualified_checksum
-            )
-
-            if key.checksum_type:
-                response_headers["x-amz-checksum-type"] = key.checksum_type
-
-        response_headers.update(key.metadata)
-        response_headers.update({"Accept-Ranges": "bytes"})
-
-        for param_name, header_name in ALLOWED_HEADER_OVERRIDES.items():
-            if param_name in self.querystring:
-                for existing_header in list(response_headers):
-                    if existing_header.lower() == header_name.lower():
-                        response_headers.pop(existing_header)
-                response_headers[header_name] = self.querystring[param_name][0]
-
-        part_number = self._get_int_param("partNumber")
-        if part_number:
-            if key.multipart:
-                part_value = self._set_multipart_part_headers(
-                    key,
-                    part_number,
-                    response_headers,
-                    checksum_mode=self.headers.get("x-amz-checksum-mode") == "ENABLED",
+        handlers = {
+            "uploadId": self.list_parts,
+            "acl": self.get_object_acl,
+            "tagging": self.get_object_tagging,
+            "legal-hold": self.get_object_legal_hold,
+            "attributes": self.get_object_attributes,
+        }
+        for subresource, handler in handlers.items():
+            if subresource in query:
+                self._set_action("KEY", "GET", query)
+                self._authenticate_and_authorize_s3_action(
+                    bucket_name=self.bucket_name, key_name=key_name
                 )
-                return 206, response_headers, part_value
-            else:
-                if part_number > 1:
-                    raise RangeNotSatisfiable
-                response_headers["content-range"] = f"bytes 0-{key.size - 1}/{key.size}"
-                return 206, response_headers, key.value
-        return 200, response_headers, key.value
+                return handler()
+
+        # call_action() parses the parameters and handles authorization
+        return self.call_action()
+
+    def get_object(self) -> ActionResult:
+        bucket_name, key_name, version_id = self._validate_object_request()
+        key = self.backend.get_object(bucket_name, key_name, version_id=version_id)
+        if key is None and version_id is None:
+            raise MissingKey(key=key_name)
+        elif key is None:
+            raise MissingVersion()
+        if key.storage_class in ARCHIVE_STORAGE_CLASSES:
+            if not key.previously_restored or key.restore_in_progress:
+                raise InvalidObjectState(storage_class=key.storage_class)
+        return self._object_result(key, include_body=True)
 
     def get_object_attributes(self) -> TYPE_RESPONSE:
         # Get the Key, but do not validate StorageClass - we can retrieve the attributes of Glacier-objects
@@ -2924,17 +2782,7 @@ class S3Response(BaseResponse):
         return status, headers, body
 
     def head_object(self) -> ActionResult:
-        bucket_name = self._get_param("Bucket")
-        bucket = self.backend.get_bucket(bucket_name)
-        RangedResult.validate_parameters(
-            self._get_param("PartNumber"), self._get_param("Range")
-        )
-        version_id = self._get_param("VersionId")
-        if version_id and not bucket.is_versioned:
-            raise InvalidArgumentError(
-                "Invalid version id specified", "versionId", version_id
-            )
-        key_name = self._get_param("Key")
+        bucket_name, key_name, version_id = self._validate_object_request()
         try:
             key = self.backend.head_object(bucket_name, key_name, version_id=version_id)
         except HeadOnDeleteMarker as exc:
@@ -2946,34 +2794,67 @@ class S3Response(BaseResponse):
             }
             if version_id is None:
                 return NotFound(res)
-            res["Last-Modified"] = exc.marker.last_modified
+            res["LastModified"] = exc.marker.last_modified
             return NotAllowed(res, allowed=["DELETE"])
         if not key:
             raise MissingKey(key_name)
+        return self._object_result(key, include_body=False)
 
-        if_modified_since = self._get_param("IfModifiedSince", None)
-        if_match = self._get_param("IfMatch", None)
-        if_none_match = self._get_param("IfNoneMatch", None)
-        if_unmodified_since = self._get_param("IfUnmodifiedSince", None)
-        if if_unmodified_since:
-            if key.last_modified.replace(microsecond=0) > if_unmodified_since:
-                raise PreconditionFailed("If-Unmodified-Since")
-        if if_match and key.etag != if_match:
+    def _validate_object_request(self) -> tuple[str, str, str | None]:
+        """
+        Validate the parameters of a GetObject/HeadObject request,
+        returning the bucket name, key name and version id.
+        """
+        # The Bucket parameter may name an access point: use the bucket it resolves to
+        bucket_name = self.bucket_name
+        bucket = self.backend.get_bucket(bucket_name)
+        RangedResult.validate_parameters(
+            self._get_param("PartNumber"), self._get_param("Range")
+        )
+        version_id = self._get_param("VersionId")
+        # A bucket that has never been versioned only knows the "null" version
+        if version_id and version_id != "null" and bucket.versioning_status is None:
+            raise InvalidArgumentError(
+                "Invalid version id specified", "versionId", version_id
+            )
+        return bucket_name, self._get_param("Key"), version_id
+
+    def _is_modified(self, key: FakeKey) -> bool:
+        """
+        Evaluate the conditional parameters of a GetObject/HeadObject request.
+        Raises PreconditionFailed for If-Match/If-Unmodified-Since, and returns
+        False if If-None-Match/If-Modified-Since mean a 304 Not Modified.
+        """
+        # S3 accepts an ETag with or without the surrounding quotes
+        etags = [key.etag, key.etag.strip('"')]
+        last_modified = key.last_modified.replace(microsecond=0)
+
+        if_match = self._get_param("IfMatch")
+        if if_match and if_match not in etags:
             raise PreconditionFailed("If-Match")
-        modified = True
-        if if_modified_since:
-            if key.last_modified.replace(microsecond=0) <= if_modified_since:
-                modified = False
-        if if_none_match and key.etag == if_none_match:
-            modified = False
-        if not modified:
-            not_modified_result = {
-                "ETag": key.etag,
-                "Last-Modified": key.last_modified,
-            }
-            if key._is_versioned:
-                not_modified_result["VersionId"] = key.version_id
-            return NotModified(not_modified_result)
+        if_unmodified_since = self._get_param("IfUnmodifiedSince")
+        if if_unmodified_since and last_modified > if_unmodified_since:
+            raise PreconditionFailed("If-Unmodified-Since")
+
+        if_none_match = self._get_param("IfNoneMatch")
+        if if_none_match and if_none_match in etags:
+            return False
+        if_modified_since = self._get_param("IfModifiedSince")
+        if if_modified_since and last_modified <= if_modified_since:
+            return False
+        return True
+
+    def _object_result(self, key: FakeKey, include_body: bool) -> ActionResult:
+        """The result of a GetObject/HeadObject request for an existing object."""
+        version_id = key.version_id if key.version_id != "null" else None
+        if not self._is_modified(key):
+            return NotModified(
+                {
+                    "ETag": key.etag,
+                    "LastModified": key.last_modified,
+                    "VersionId": version_id,
+                }
+            )
 
         result: dict[str, Any] = {
             "AcceptRanges": "bytes",
@@ -2983,13 +2864,13 @@ class S3Response(BaseResponse):
             "LastModified": key.last_modified,
             "ContentLength": key.size,
             "ETag": key.etag,
-            "VersionId": key.version_id if key._is_versioned else None,
-            "CacheControl": key._metadata.get("cache-control"),
-            "ContentDisposition": key._metadata.get("content-disposition"),
-            "ContentEncoding": key._metadata.get("content-encoding"),
-            "ContentLanguage": key._metadata.get("content-language"),
-            "ContentType": key._metadata.get("content-type"),
-            "Expires": key._metadata.get("expires"),
+            "VersionId": version_id,
+            "CacheControl": key.metadata.get("cache-control"),
+            "ContentDisposition": key.metadata.get("content-disposition"),
+            "ContentEncoding": key.metadata.get("content-encoding"),
+            "ContentLanguage": key.metadata.get("content-language"),
+            "ContentType": key.metadata.get("content-type"),
+            "Expires": key.metadata.get("expires"),
             "WebsiteRedirectLocation": key.website_redirect_location,
             "ServerSideEncryption": key.encryption,
             "Metadata": {
@@ -3009,9 +2890,22 @@ class S3Response(BaseResponse):
             "ObjectLockRetainUntilDate": key.lock_until,
             "ObjectLockLegalHoldStatus": key.lock_legal_status,
         }
-        checksum_mode = self._get_param("ChecksumMode") == "ENABLED"
-        if checksum_mode and key.checksum_algorithm:
-            result[f"Checksum{key.checksum_algorithm.upper()}"] = key.checksum_value
+        if self._get_param("ChecksumMode") == "ENABLED" and key.checksum_algorithm:
+            checksum = key.checksum_value
+            if key.checksum_type == "COMPOSITE":
+                checksum = f"{checksum}-{key.checksum_parts}"
+            result[f"Checksum{key.checksum_algorithm.upper()}"] = checksum
+            # The checksum of a single-part upload is always a full-object checksum
+            result["ChecksumType"] = key.checksum_type or "FULL_OBJECT"
+        for param_name, member_name in RESPONSE_OVERRIDES.items():
+            override = self._get_param(param_name)
+            if isinstance(override, datetime.datetime):
+                # ResponseExpires is a timestamp, but the Expires member is a string
+                override = rfc_1123_datetime(override)
+            if override:
+                result[member_name] = override
+        if include_body:
+            result["Body"] = key.value
         return RangedResult(result, key)
 
     def _process_lock_config_from_body(self) -> dict[str, Any]:
