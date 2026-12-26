@@ -53,7 +53,7 @@ from .exceptions import (
     InvalidPartNumber,
     InvalidPartOrder,
     InvalidRange,
-    InvalidRequestError,
+    InvalidRequest,
     LockNotEnabled,
     MalformedACLError,
     MalformedXML,
@@ -277,7 +277,7 @@ class RangedResult(ActionResult):
         validating either value: even a Range that would otherwise be ignored is refused.
         """
         if part_number and range_header:
-            raise InvalidRequestError(
+            raise InvalidRequest(
                 "Cannot specify both Range header and partNumber query parameter"
             )
 
