@@ -371,7 +371,7 @@ def test_token_encoding_invalid_config() -> None:
     ],
 )
 def test_invalid_config_is_rejected(
-    server_config: dict[str, Any], message: str
+    server_config: dict[str, object], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         ServerPaginationConfig.from_botocore(
