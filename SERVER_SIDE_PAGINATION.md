@@ -263,6 +263,12 @@ cases pass:
 - CloudFront `ListDistributions`: nested `DistributionList.*` tokens and `IsTruncated`.
 - DynamoDB `Scan`: map token, exact matching, summed `Count`/`ScannedCount`.
 
+Configs are validated when a `ServerPaginationConfig` is built. Unknown keys,
+values that aren't one of the listed choices, and `bound_params` or
+`echo_params` that aren't request members raise a `ValueError`. A core test
+builds the config of every operation in the `paginators-1.moto-extras.json`
+files, so mistakes show up without having to call the operation.
+
 ## 6. Limitations and next steps
 
 - **Data that changes between pages.** Offset-based opaque tokens can skip or

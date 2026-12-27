@@ -59,6 +59,29 @@ SERVER_KEYS = {
     "invalid_page_size_error",
 }
 
+# Keys of the botocore paginator configs.
+CLIENT_KEYS = {
+    "input_token",
+    "output_token",
+    "result_key",
+    "limit_key",
+    "more_results",
+    "non_aggregate_keys",
+}
+
+# Keys of the previous paginator that current configs still contain.
+LEGACY_KEYS = {"limit_default", "unique_attribute", "fail_on_invalid_token"}
+
+# The allowed values of the server-side keys that are a choice.
+KEY_CHOICES = {
+    "page_size_policy": ("clamp", "error"),
+    "token_strategy": ("opaque", "marker"),
+    "token_encoding": ("raw", "opaque"),
+    "token_position": ("after_last", "at_next"),
+    "marker_match": ("ordered", "exact"),
+    "multi_result_mode": ("primary", "parallel", "merged"),
+}
+
 _SIMPLE_PATH = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$")
 # e.g. "Contents[-1].Key" or "StreamDescription.Shards[-1].ShardId"
 _LAST_ITEM_PATH = re.compile(
@@ -172,19 +195,35 @@ class ServerPaginationConfig:
             "code": "ValidationException",
             "message": "Invalid value for {limit_key}: {value}",
         }
-        if self.token_strategy == "marker" and not all(self.token_attributes):
-            raise ValueError(f"{operation_name}: marker tokens need token_attributes")
-        if token_encoding not in ("raw", "opaque"):
-            raise ValueError(
-                f"{operation_name}: invalid token_encoding: {token_encoding}"
-            )
-        if token_encoding == "opaque" and not all(
+        self._validate()
+
+    def _validate(self) -> None:
+        def error(message: str) -> ValueError:
+            return ValueError(f"{self.operation_name}: {message}")
+
+        for key, choices in KEY_CHOICES.items():
+            value = getattr(self, key)
+            if value not in choices:
+                raise error(f"invalid {key}: {value!r} (expected one of {choices})")
+        if self.token_strategy == "marker":
+            if not all(self.token_attributes):
+                raise error("marker tokens need token_attributes")
+            if len(self.token_attributes) != len(self.input_tokens):
+                raise error("token_attributes must match input_token one to one")
+        if self.token_encoding == "opaque" and not all(
             t.write_path for t in self.output_tokens
         ):
             # The client reads these tokens straight from the last item.
-            raise ValueError(
-                f"{operation_name}: computed output tokens can't be opaque"
-            )
+            raise error("computed output tokens can't be opaque")
+        if self.multi_result_mode == "merged" and not (
+            isinstance(self.result_key_attributes, dict)
+            and set(self.result_keys) <= set(self.result_key_attributes)
+        ):
+            raise error("merged mode needs result_key_attributes for every result_key")
+        for key in ("invalid_token_error", "invalid_page_size_error"):
+            value = getattr(self, key)
+            if not isinstance(value, dict) or set(value) != {"code", "message"}:
+                raise error(f"{key} must have a code and a message: {value!r}")
 
     @classmethod
     def from_botocore(
@@ -200,26 +239,30 @@ class ServerPaginationConfig:
         ``OperationModel`` is given, page size bounds and the invalid token
         error code are derived from it unless set explicitly.
         """
-        kwargs = {
-            k: v
-            for k, v in client_config.items()
-            if k
-            in {
-                "input_token",
-                "output_token",
-                "result_key",
-                "limit_key",
-                "more_results",
-                "non_aggregate_keys",
-            }
-        }
+        unknown = set(server_config or {}) - SERVER_KEYS - CLIENT_KEYS - LEGACY_KEYS
+        if unknown:
+            raise ValueError(
+                f"{operation_name}: unknown pagination keys: {sorted(unknown)}"
+            )
+        kwargs = {k: v for k, v in client_config.items() if k in CLIENT_KEYS}
         if operation_model is not None:
+            _validate_params(operation_name, server_config or {}, operation_model)
             kwargs.update(_derive_from_model(client_config, operation_model))
         kwargs.update(server_config or {})
-        # unknown = set(server_config or {}) - SERVER_KEYS
-        # if unknown:
-        #    raise ValueError(f'Unknown server pagination keys: {unknown}')
         return cls(operation_name, **kwargs)
+
+
+def _validate_params(
+    operation_name: str, server_config: dict[str, Any], operation_model: Any
+) -> None:
+    input_shape = operation_model.input_shape
+    members = set(input_shape.members) if input_shape is not None else set()
+    for key in ("bound_params", "echo_params"):
+        unknown = set(server_config.get(key) or []) - members
+        if unknown:
+            raise ValueError(
+                f"{operation_name}: {key} not in the request: {sorted(unknown)}"
+            )
 
 
 def _derive_from_model(

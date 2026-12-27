@@ -5,16 +5,24 @@ client-side Paginator and checks that build_full_result() reproduces the full,
 unpaginated data.
 """
 
+import json
+from pathlib import Path
 from typing import Any
 
 import botocore.session
 import pytest
 from botocore.paginate import Paginator
 
+import moto
 from moto.core.paginate import (
     PaginationServerError,
     ServerPaginationConfig,
     ServerPaginator,
+)
+from moto.core.utils import (
+    get_pagination_model,
+    get_service_model,
+    service_name_from_moto_package_name,
 )
 
 SESSION = botocore.session.get_session()
@@ -343,4 +351,50 @@ def test_token_encoding_invalid_config() -> None:
             "DescribeStream",
             client_cfg("kinesis", "2013-12-02", "DescribeStream"),
             {"token_encoding": "opaque"},
+        )
+
+
+@pytest.mark.parametrize(
+    "server_config,message",
+    [
+        ({"token_postion": "at_next"}, "unknown pagination keys"),
+        ({"token_position": "after_at"}, "invalid token_position"),
+        ({"marker_match": "opaque"}, "invalid marker_match"),
+        ({"token_strategy": "offset"}, "invalid token_strategy"),
+        ({"multi_result_mode": "zip"}, "invalid multi_result_mode"),
+        ({"page_size_policy": "reject"}, "invalid page_size_policy"),
+        ({"token_attributes": ["Arn", "Id"]}, "one to one"),
+        ({"multi_result_mode": "merged"}, "result_key_attributes"),
+        ({"invalid_token_error": "InvalidMarkerException"}, "code and a message"),
+        ({"bound_params": ["SinkId"]}, "bound_params not in the request"),
+        ({"echo_params": ["Marker"]}, "echo_params not in the request"),
+    ],
+)
+def test_invalid_config_is_rejected(
+    server_config: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        ServerPaginationConfig.from_botocore(
+            "ListAttachedLinks",
+            client_cfg("oam", "2022-06-10", "ListAttachedLinks"),
+            {**MARKER_CONFIG, **server_config},
+            SESSION.get_service_model("oam").operation_model("ListAttachedLinks"),
+        )
+
+
+MOTO_ROOT = Path(moto.__file__).parent
+EXTRAS = sorted(MOTO_ROOT.glob("*/*/paginators-1.moto-extras.json"))
+
+
+@pytest.mark.parametrize("path", EXTRAS, ids=lambda path: path.parts[-3])
+def test_moto_extras_are_valid(path: Path) -> None:
+    service = service_name_from_moto_package_name(path.parts[-3])
+    service_model = get_service_model(service)
+    pagination = get_pagination_model(service)
+    for operation in json.loads(path.read_text())["merge"]["pagination"]:
+        ServerPaginationConfig.from_botocore(
+            operation,
+            pagination[operation],
+            pagination[operation],
+            service_model.operation_model(operation),
         )
