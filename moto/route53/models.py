@@ -1,7 +1,6 @@
 """Route53Backend class with methods for supported APIs."""
 
 import copy
-import itertools
 import re
 import string
 from collections import defaultdict
@@ -189,6 +188,39 @@ class HealthCheck(CloudFormationModel):
         return config
 
 
+class RecordName(str):
+    """A plain record name that is compared the way Route53 orders names.
+
+    Names are ordered by their reversed labels, including the trailing dot
+    (`com.example.www.`), ignoring case and with wildcards escaped as `\\052`.
+    """
+
+    @staticmethod
+    def _key(name: str) -> str:
+        if not name:
+            return ""
+        name = name.lower().removesuffix(".").replace("*", "\\052")
+        return ".".join(reversed(name.split("."))) + "."
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and self._key(self) == self._key(other)
+
+    def __hash__(self) -> int:
+        return hash(self._key(self))
+
+    def __lt__(self, other: str) -> bool:
+        return self._key(self) < self._key(other)
+
+    def __le__(self, other: str) -> bool:
+        return self._key(self) <= self._key(other)
+
+    def __gt__(self, other: str) -> bool:
+        return self._key(self) > self._key(other)
+
+    def __ge__(self, other: str) -> bool:
+        return self._key(self) >= self._key(other)
+
+
 class RecordSet(CloudFormationModel):
     def __init__(self, kwargs: dict[str, Any]):
         self.name = kwargs.get("Name", "")
@@ -205,6 +237,11 @@ class RecordSet(CloudFormationModel):
         self.failover = kwargs.get("Failover")
         self.geo_location = kwargs.get("GeoLocation")
         self.multi_value_answer = kwargs.get("MultiValueAnswer")
+
+    @property
+    def sortable_name(self) -> RecordName:
+        # Also used as a token attribute in the pagination config
+        return RecordName(self.name)
 
     @property
     def resource_records(self) -> list[dict[str, Any]] | None:
@@ -295,12 +332,6 @@ class RecordSet(CloudFormationModel):
         if not hosted_zone:
             hosted_zone = backend.get_hosted_zone(self.hosted_zone_id)  # type: ignore[arg-type]
         hosted_zone.delete_rrset({"Name": self.name, "Type": self.type})
-
-
-def reverse_domain_name(domain_name: str) -> str:
-    if domain_name.endswith("."):  # normalize without trailing dot
-        domain_name = domain_name[:-1]
-    return ".".join(reversed(domain_name.split(".")))
 
 
 class ChangeList(list[dict[str, Any]]):
@@ -422,24 +453,11 @@ class FakeZone(CloudFormationModel):
     def delete_vpc(self, vpc_id: str) -> None:
         self.vpcs = [vpc for vpc in self.vpcs if vpc["vpc_id"] != vpc_id]
 
-    def get_record_sets(self, start_type: str, start_name: str) -> list[RecordSet]:
-        def predicate(rrset: RecordSet) -> bool:
-            rrset_name_reversed = reverse_domain_name(rrset.name)
-            start_name_reversed = reverse_domain_name(start_name)
-            return rrset_name_reversed < start_name_reversed or (
-                rrset_name_reversed == start_name_reversed and rrset.type < start_type  # type: ignore
-            )
-
-        record_sets = sorted(
+    def get_record_sets(self) -> list[RecordSet]:
+        return sorted(
             self.rrsets,
-            key=lambda rrset: (reverse_domain_name(rrset.name), rrset.type),
+            key=lambda r: (r.sortable_name, r.type or "", r.set_identifier or ""),
         )
-
-        if start_name:
-            start_type = start_type or ""
-            record_sets = itertools.dropwhile(predicate, record_sets)  # type: ignore
-
-        return record_sets
 
     @property
     def physical_resource_id(self) -> str:
@@ -671,17 +689,8 @@ class Route53Backend(BaseBackend):
             resources.append(resource_set)
         return resources
 
-    def list_resource_record_sets(
-        self, zone_id: str, start_type: str, start_name: str
-    ) -> list[RecordSet]:
-        """
-        The StartRecordIdentifier-parameter is not yet implemented
-        """
-        if start_name:
-            validate_domain_name(start_name)
-        the_zone = self.get_hosted_zone(zone_id)
-        records = list(the_zone.get_record_sets(start_type, start_name))
-        return records
+    def list_resource_record_sets(self, zone_id: str) -> list[RecordSet]:
+        return self.get_hosted_zone(zone_id).get_record_sets()
 
     def change_resource_record_sets(
         self, zoneid: str, change_list: list[dict[str, Any]]
@@ -696,10 +705,12 @@ class Route53Backend(BaseBackend):
                 name = value["ResourceRecordSet"]["Name"] + "."
                 _type = value["ResourceRecordSet"]["Type"]
                 # check if the record exists or just in rr_changes (journal)
-                all_records = list(
-                    the_zone.get_record_sets(start_type=_type, start_name=name)
-                )
-                if all_records:
+                identifier = value["ResourceRecordSet"].get("SetIdentifier")
+                if any(
+                    (r.sortable_name, r.type, r.set_identifier)
+                    == (name, _type, identifier)
+                    for r in the_zone.rrsets
+                ):
                     raise ResourceRecordAlreadyExists(name=name, _type=_type)
 
         for value in change_list:

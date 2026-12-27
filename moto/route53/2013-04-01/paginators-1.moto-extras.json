@@ -13,12 +13,12 @@
         "token_attributes": ["hosted_zone_id"]
     },
       "ListResourceRecordSets": {
-        "default_page_size": 300,
+        "default_page_size": 100,
+        "max_page_size": 300,
         "echo_params": ["MaxItems"],
-        "marker_match": "opaque",
         "token_strategy": "marker",
-        "token_attributes": ["name", "type", "set_identifier"],
-        "token_position": "after_at"
+        "token_attributes": ["sortable_name", "type", "set_identifier"],
+        "token_position": "at_next"
       }
     }
   }

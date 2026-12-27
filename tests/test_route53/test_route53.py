@@ -1824,6 +1824,7 @@ def test_list_resource_recordset_pagination():
         HostedZoneId=hosted_zone_id,
         StartRecordName=response["NextRecordName"],
         StartRecordType=response["NextRecordType"],
+        MaxItems="300",
     )
     assert len(response["ResourceRecordSets"]) == 300
     assert response["IsTruncated"] is True
@@ -1835,6 +1836,7 @@ def test_list_resource_recordset_pagination():
         HostedZoneId=hosted_zone_id,
         StartRecordName=response["NextRecordName"],
         StartRecordType=response["NextRecordType"],
+        MaxItems="300",
     )
     assert len(response["ResourceRecordSets"]) == 102
     assert response["IsTruncated"] is False

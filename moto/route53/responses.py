@@ -4,6 +4,7 @@ from moto.core.responses import ActionResult, BaseResponse, EmptyResult, Paginat
 from moto.core.utils import utcnow
 from moto.route53.exceptions import InvalidChangeBatch, InvalidInput
 from moto.route53.models import Route53Backend, route53_backends
+from moto.route53.utils import validate_domain_name
 
 
 class Route53(BaseResponse):
@@ -184,21 +185,15 @@ class Route53(BaseResponse):
         zoneid = self._get_param("HostedZoneId")
         start_type = self._get_param("StartRecordType")
         start_name = self._get_param("StartRecordName")
-        max_items = self._get_int_param("MaxItems", 300)
 
         if start_type and not start_name:
             raise InvalidInput("The input is not valid")
 
-        record_sets = self.backend.list_resource_record_sets(
-            zoneid,
-            start_type=start_type,  # type: ignore
-            start_name=start_name,  # type: ignore
-        )
-        result = {
-            "ResourceRecordSets": record_sets,
-            "MaxItems": max_items,
-        }
-        return PaginatedResult(result)
+        if start_name:
+            validate_domain_name(start_name)
+
+        record_sets = self.backend.list_resource_record_sets(zoneid)
+        return PaginatedResult({"ResourceRecordSets": record_sets})
 
     def create_health_check(self) -> ActionResult:
         caller_reference = self._get_param("CallerReference")
