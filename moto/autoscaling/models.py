@@ -1224,15 +1224,17 @@ class AutoScalingBackend(BaseBackend, TaggableResourcesMixin):
     def describe_launch_configurations(
         self, names: list[str] | None
     ) -> list[FakeLaunchConfiguration]:
-        configurations = self.launch_configurations.values()
+        # Pagination requires the results to be sorted by name
+        configurations = sorted(
+            self.launch_configurations.values(), key=lambda c: c.name
+        )
         if names:
             return [
                 configuration
                 for configuration in configurations
                 if configuration.name in names
             ]
-        else:
-            return list(configurations)
+        return configurations
 
     def delete_launch_configuration(self, launch_configuration_name: str) -> None:
         self.launch_configurations.pop(launch_configuration_name, None)
@@ -1472,7 +1474,8 @@ class AutoScalingBackend(BaseBackend, TaggableResourcesMixin):
     def describe_auto_scaling_groups(
         self, names: list[str], filters: list[dict[str, str]] | None = None
     ) -> list[FakeAutoScalingGroup]:
-        groups = list(self.autoscaling_groups.values())
+        # Pagination requires the results to be sorted by name
+        groups = sorted(self.autoscaling_groups.values(), key=lambda g: g.name)
 
         if filters:
             for f in filters:
