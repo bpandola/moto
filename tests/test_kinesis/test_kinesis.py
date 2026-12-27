@@ -985,3 +985,24 @@ def test_put_and_get_binary_record_data():
     records = client.get_records(ShardIterator=shard_iterator)["Records"]
 
     assert [r["Data"] for r in records] == [single] + batch
+
+
+@mock_aws
+@pytest.mark.parametrize("page_size", [1, 2, 3, 100])
+def test_describe_stream_pagination_after_split(page_size):
+    client = boto3.client("kinesis", region_name="us-east-1")
+    client.create_stream(StreamName="my-stream", ShardCount=3)
+    client.split_shard(
+        StreamName="my-stream",
+        ShardToSplit="shardId-000000000000",
+        NewStartingHashKey="10",
+    )
+
+    result = (
+        client.get_paginator("describe_stream")
+        .paginate(StreamName="my-stream", PaginationConfig={"PageSize": page_size})
+        .build_full_result()
+    )
+
+    shard_ids = [s["ShardId"] for s in result["StreamDescription"]["Shards"]]
+    assert shard_ids == [f"shardId-{i:012d}" for i in range(5)]

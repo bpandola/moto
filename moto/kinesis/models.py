@@ -444,7 +444,11 @@ class Stream(CloudFormationModel):
                 "EnhancedMonitoring": [{"ShardLevelMetrics": self.shard_level_metrics}],
                 "EncryptionType": self.encryption_type,
                 "KeyId": self.key_id,
-                "Shards": [shard.to_json() for shard in self.shards.values()],
+                # Pagination requires the shards to be sorted by ID
+                "Shards": [
+                    shard.to_json()
+                    for shard in sorted(self.shards.values(), key=lambda s: s.shard_id)
+                ],
             }
         }
 
