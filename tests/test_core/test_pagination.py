@@ -5,7 +5,6 @@ client-side Paginator and checks that build_full_result() reproduces the full,
 unpaginated data.
 """
 
-import random
 from typing import Any
 
 import botocore.session
@@ -173,7 +172,6 @@ def test_route53_three_part_token_at_next() -> None:
                 if ident:
                     rec["SetIdentifier"] = ident
                 records.append(rec)
-    random.Random(0).shuffle(records)
     full = {"ResourceRecordSets": records, "MaxItems": "5"}
     server_config = {
         "token_strategy": "marker",
@@ -188,15 +186,7 @@ def test_route53_three_part_token_at_next() -> None:
         server_config,
         PageSize=4,
     )[0].build_full_result()
-
-    def key(record: dict[str, str]) -> tuple[str, str, str]:
-        return (
-            record["Name"],
-            record["Type"],
-            record.get("SetIdentifier", ""),
-        )
-
-    assert result["ResourceRecordSets"] == sorted(records, key=key)
+    assert result["ResourceRecordSets"] == records
 
 
 def test_kinesis_derived_token_and_nested_paths() -> None:

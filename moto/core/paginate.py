@@ -368,12 +368,8 @@ class ServerPaginator:
             return entries
         primary = [k for k in keys if k not in config.count_keys][0]
         items = jmespath.search(primary, full_response) or []
-        entries = [(self._marker_key(item), primary, item) for item in items]
-        if config.token_strategy == "marker" and config.marker_match == "ordered":
-            # Ordered markers are compared by value, so the items must be
-            # sorted by the token attributes.
-            entries.sort(key=lambda entry: entry[0])
-        return entries
+        # The backend is responsible for the order of the items.
+        return [(self._marker_key(item), primary, item) for item in items]
 
     def _marker_key(self, item: Any) -> tuple[Any, ...] | None:
         if self._config.token_strategy != "marker":

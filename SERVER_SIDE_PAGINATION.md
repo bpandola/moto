@@ -137,7 +137,7 @@ derived automatically, which the "Default / derivation" column describes.
 | `token_encoding` | `"raw"` \| `"opaque"` | `"raw"` | How a marker token is presented to the client. **raw** returns the marker as is. **opaque** encodes it, for APIs whose tokens don't reveal the marker. A token that can't be decoded is invalid. Only applies to the `"marker"` strategy (offset tokens are always encoded), and can't be `"opaque"` when the client computes the token itself (`X[-1].Attr` with no field to write). |
 | `token_attributes` | list of `str` \| `list[str]` | The `Attr` from `X[-1].Attr` | For marker tokens, the item attribute behind each `input_token`. A nested list builds a map token, e.g. DynamoDB `LastEvaluatedKey` from the key schema. |
 | `token_position` | `"after_last"` \| `"at_next"` | `"after_last"` | Whether the marker is the last item returned (exclusive start: S3, Kinesis, DynamoDB) or the first item of the next page (inclusive start: Route 53 `NextRecordName`). |
-| `marker_match` | `"ordered"` \| `"exact"` | `"ordered"` | **ordered**: the items are sorted by the token attributes, and any value can be used as a marker (S3 `Marker` doesn't have to be an existing key). **exact**: the marker must match an item, and the server's own order is kept. Use this for orders that aren't lexical, like DynamoDB Scan or S3 object versions. |
+| `marker_match` | `"ordered"` \| `"exact"` | `"ordered"` | **ordered**: the backend must return the items sorted by the token attributes, and any value can be used as a marker (S3 `Marker` doesn't have to be an existing key). **exact**: the marker must match an item, and the server's own order is kept. Use this for orders that aren't lexical, like DynamoDB Scan or S3 object versions. |
 | `bound_params` | list[str] | Every request member except tokens and limit (suggested) | Filter parameters that must stay the same across pages. Opaque tokens include a fingerprint of them, so a token replayed with different filters is rejected. |
 | `token_ttl` | int seconds | none | Expiry time for opaque tokens. Some services model `ExpiredNextTokenException`. |
 | `multi_result_mode` | `"primary"` \| `"parallel"` \| `"merged"` | `"primary"` | How to handle several `result_key`s. **primary**: page only the first and copy the others through. **parallel**: slice every list with the same window. **merged**: sort all lists together and share one page-size budget (S3 `Contents` + `CommonPrefixes` against `MaxKeys`). |
@@ -212,7 +212,8 @@ All of these are in `server_pagination.py`.
 
 1. **Page size**: read `params[limit_key]`, convert it to int, then clamp it or reject it.
 2. **Entries**: flatten the result list(s) into `(sort_key, result_key, item)` tuples.
-   Merged mode puts several lists into one sorted stream. Ordered markers sort by the token attributes.
+   Merged mode puts several lists into one sorted stream. Otherwise the order is
+   whatever the backend returned; the paginator doesn't sort.
 3. **Start position**: no token means 0. Opaque tokens are decoded to an offset.
    Ordered markers use `bisect_right` (after_last) or `bisect_left` (at_next).
    Exact markers use the index of the matching item.
