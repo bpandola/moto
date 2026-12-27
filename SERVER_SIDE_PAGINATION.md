@@ -143,7 +143,7 @@ derived automatically, which the "Default / derivation" column describes.
 | `multi_result_mode` | `"primary"` \| `"parallel"` \| `"merged"` | `"primary"` | How to handle several `result_key`s. **primary**: page only the first and copy the others through. **parallel**: slice every list with the same window. **merged**: sort all lists together and share one page-size budget (S3 `Contents` + `CommonPrefixes` against `MaxKeys`). |
 | `result_key_attributes` | map result_key → attribute | none | The sort and marker attribute for each list in `merged` mode, e.g. `{"Contents": "Key", "CommonPrefixes": "Prefix"}`. |
 | `count_keys` | map result_key → list result_key | none | Scalar result keys calculated per page from a list's length (DynamoDB `Count`/`ScannedCount` → `Items`). The client adds these up across pages. |
-| `echo_params` | list[str] | none | Request parameters copied into the response (S3 echoes `Marker`, `MaxKeys` and `Prefix`). |
+| `echo_params` | list[str] | none | Request parameters copied into the response (S3 echoes `Marker`, `MaxKeys` and `Prefix`). The `limit_key` is always returned, with the page size that was used after defaults and clamping. |
 | `invalid_token_error` | `{code, message}` | The first error shape on the operation whose name contains "Token" or "Paginat", such as `InvalidNextTokenException` (248 operations), `InvalidNextToken` (50) or `InvalidPaginationTokenException` (36). Otherwise `InvalidNextTokenException`. | The error returned for a malformed, tampered, expired or mismatched token. |
 | `invalid_page_size_error` | `{code, message}` | `ValidationException` | The error returned when `page_size_policy` is `"error"`. |
 

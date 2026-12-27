@@ -324,7 +324,10 @@ class ServerPaginator:
         if config.more_results:
             set_value_from_jmespath(page, config.more_results, truncated)
         for name in config.echo_params:
-            if name in params:
+            if name == config.limit_key:
+                # The page size that was used, not the one that was requested
+                page[name] = page_size
+            elif name in params:
                 page[name] = params[name]
         return page
 
