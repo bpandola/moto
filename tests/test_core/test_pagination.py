@@ -270,3 +270,87 @@ def test_every_shipped_config_builds() -> None:
             ServerPaginationConfig.from_botocore(op, cfg)
             built += 1
     assert built > 3000
+
+
+MARKER_CONFIG = {"token_strategy": "marker", "token_attributes": ["Arn"]}
+
+
+def list_links_page(
+    server_config: dict[str, Any], params: dict[str, Any]
+) -> dict[str, Any]:
+    config = ServerPaginationConfig.from_botocore(
+        "ListAttachedLinks",
+        client_cfg("oam", "2022-06-10", "ListAttachedLinks"),
+        server_config,
+    )
+    full = {"Items": [{"Arn": k} for k in keys(10)]}
+    return ServerPaginator(config).paginate(full, params)
+
+
+def test_token_encoding_defaults_to_raw() -> None:
+    page = list_links_page(MARKER_CONFIG, {"MaxResults": 3})
+    assert page["NextToken"] == "k0002"
+
+
+@pytest.mark.parametrize("token_position", ["after_last", "at_next"])
+def test_token_encoding_opaque_roundtrip(token_position: str) -> None:
+    config = {
+        **MARKER_CONFIG,
+        "token_encoding": "opaque",
+        "token_position": token_position,
+    }
+    page = list_links_page(config, {"MaxResults": 3})
+    assert page["NextToken"] not in keys(10)
+
+    items = [{"Arn": k} for k in keys(10)]
+    pages, calls = drive(
+        "oam", "2022-06-10", "ListAttachedLinks", {"Items": items}, config, PageSize=3
+    )
+    assert pages.build_full_result()["Items"] == items
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("token", ["k0002", "garbage", "é"])
+def test_token_encoding_opaque_rejects_undecodable_token(token: str) -> None:
+    config = {**MARKER_CONFIG, "token_encoding": "opaque"}
+    with pytest.raises(PaginationServerError) as exc:
+        list_links_page(config, {"NextToken": token})
+    assert exc.value.code == "InvalidNextTokenException"
+
+
+def test_token_encoding_opaque_multiple_tokens() -> None:
+    records = [
+        {"Name": "a", "Type": "A"},
+        {"Name": "a", "Type": "TXT", "SetIdentifier": "east"},
+        {"Name": "a", "Type": "TXT", "SetIdentifier": "west"},
+        {"Name": "b", "Type": "A"},
+    ]
+    config = {
+        "token_strategy": "marker",
+        "token_attributes": ["Name", "Type", "SetIdentifier"],
+        "token_position": "at_next",
+        "token_encoding": "opaque",
+    }
+    pages, calls = drive(
+        "route53",
+        "2013-04-01",
+        "ListResourceRecordSets",
+        {"ResourceRecordSets": records},
+        config,
+        PageSize=1,
+    )
+    assert pages.build_full_result()["ResourceRecordSets"] == records
+    # Parts missing from the marker stay missing
+    assert "StartRecordIdentifier" not in calls[3]
+
+
+def test_token_encoding_invalid_config() -> None:
+    with pytest.raises(ValueError, match="invalid token_encoding"):
+        list_links_page({**MARKER_CONFIG, "token_encoding": "base64"}, {})
+    # The client reads this token from the last shard, so it can't be encoded.
+    with pytest.raises(ValueError, match="can't be opaque"):
+        ServerPaginationConfig.from_botocore(
+            "DescribeStream",
+            client_cfg("kinesis", "2013-12-02", "DescribeStream"),
+            {"token_encoding": "opaque"},
+        )

@@ -45,6 +45,7 @@ SERVER_KEYS = {
     "min_page_size",
     "page_size_policy",
     "token_strategy",
+    "token_encoding",
     "token_attributes",
     "token_position",
     "marker_match",
@@ -111,6 +112,7 @@ class ServerPaginationConfig:
         min_page_size: int = 1,
         page_size_policy: str = "clamp",
         token_strategy: str | None = None,
+        token_encoding: str = "raw",
         token_attributes: list[Any] | None = None,
         token_position: str = "after_last",
         marker_match: str = "ordered",
@@ -147,6 +149,9 @@ class ServerPaginationConfig:
 
         derived = [t.derived_attribute for t in self.output_tokens]
         self.token_strategy = token_strategy or ("marker" if any(derived) else "opaque")
+        # How marker tokens are presented to the client: "raw" returns the marker
+        # as is, "opaque" encodes it.  Offset tokens are always encoded.
+        self.token_encoding = token_encoding
         self.token_attributes = token_attributes or derived
         self.token_position = token_position
         self.marker_match = marker_match
@@ -169,6 +174,17 @@ class ServerPaginationConfig:
         }
         if self.token_strategy == "marker" and not all(self.token_attributes):
             raise ValueError(f"{operation_name}: marker tokens need token_attributes")
+        if token_encoding not in ("raw", "opaque"):
+            raise ValueError(
+                f"{operation_name}: invalid token_encoding: {token_encoding}"
+            )
+        if token_encoding == "opaque" and not all(
+            t.write_path for t in self.output_tokens
+        ):
+            # The client reads these tokens straight from the last item.
+            raise ValueError(
+                f"{operation_name}: computed output tokens can't be opaque"
+            )
 
     @classmethod
     def from_botocore(
@@ -233,23 +249,24 @@ def _derive_from_model(
 class OpaqueTokenCodec:
     """Encodes a position as a signed, base64 JSON token.
 
-    The token stores the offset and a fingerprint of the ``bound_params``, so
-    a token cannot be replayed with different filters.
+    The position is an offset or, for encoded marker tokens, a marker value.
+    The token also stores a fingerprint of the ``bound_params``, so it cannot
+    be replayed with different filters.
     """
 
     def __init__(self, config: ServerPaginationConfig, secret: bytes = b"change-me"):
         self._config = config
         self._secret = secret
 
-    def encode(self, offset: int, params: dict[str, Any]) -> str:
-        body: dict[str, Any] = {"o": offset, "f": self._fingerprint(params)}
+    def encode(self, position: Any, params: dict[str, Any]) -> str:
+        body: dict[str, Any] = {"p": position, "f": self._fingerprint(params)}
         if self._config.token_ttl:
             body["e"] = int(time.time()) + self._config.token_ttl
         raw = json.dumps(body, separators=(",", ":"), sort_keys=True).encode()
         sig = hmac.new(self._secret, raw, hashlib.sha256).digest()[:16]
         return base64.urlsafe_b64encode(raw + sig).decode().rstrip("=")
 
-    def decode(self, token: str, params: dict[str, Any]) -> int:
+    def decode(self, token: str, params: dict[str, Any]) -> Any:
         try:
             data = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
             raw, sig = data[:-16], data[-16:]
@@ -263,7 +280,7 @@ class OpaqueTokenCodec:
             raise self.invalid_token()
         if "e" in body and body["e"] < time.time():
             raise self.invalid_token()
-        return body["o"]
+        return body["p"]
 
     def _fingerprint(self, params: dict[str, Any]) -> str:
         bound = {k: params.get(k) for k in self._config.bound_params}
@@ -375,6 +392,10 @@ class ServerPaginator:
             if not 0 <= offset <= len(entries):
                 raise self._codec.invalid_token()
             return offset
+        if config.token_encoding == "opaque":
+            values = [
+                v if v in (None, "") else self._codec.decode(v, params) for v in values
+            ]
         marker = tuple(_sortable(v) for v in values)
         keys = [entry[0] for entry in entries]
         if config.marker_match == "exact":
@@ -432,6 +453,10 @@ class ServerPaginator:
                 values = [entries[index][0][0]]
             else:
                 values = [_project(item, attr) for attr in config.token_attributes]
+            if config.token_encoding == "opaque":
+                values = [
+                    None if v is None else self._codec.encode(v, params) for v in values
+                ]
         for spec, value in zip(config.output_tokens, values, strict=False):
             if spec.write_path and value is not None:
                 set_value_from_jmespath(page, spec.write_path, value)
