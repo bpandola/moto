@@ -8,7 +8,7 @@
         "output_token": "NextToken",
         "result_key": "HostedZoneSummaries",
         "unique_attribute": "HostedZoneId",
-        "invalid_token_error": "InvalidPaginationToken"
+        "invalid_token_error": {"code": "InvalidPaginationToken", "message":  "invalid token"}
       },
       "ListHostedZones": {
         "default_page_size": 100,

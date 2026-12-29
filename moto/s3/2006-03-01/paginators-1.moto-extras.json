@@ -5,9 +5,12 @@
       "ListBuckets": {
         "limit_default": 10000,
         "unique_attribute": "Name",
-        "token_strategy": "marker",
-        "marker_match": "ordered",
+      "token_strategy":"opaque",
         "token_encoding": "opaque",
+        "token_attributes": ["name"],
+        "marker_match": "ordered",
+        "bound_params": [],
+        "token_position": "at_next",
         "invalid_token_error": {
           "code": "InvalidArgument",
           "message": "The continuation token provided is incorrect",

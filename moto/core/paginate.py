@@ -222,7 +222,9 @@ class ServerPaginationConfig:
             raise error("merged mode needs result_key_attributes for every result_key")
         for key in ("invalid_token_error", "invalid_page_size_error"):
             value = getattr(self, key)
-            if not isinstance(value, dict) or set(value) != {"code", "message"}:
+            if not isinstance(value, dict) or not set(value).issuperset(
+                {"code", "message"}
+            ):
                 raise error(f"{key} must have a code and a message: {value!r}")
 
     @classmethod
@@ -332,8 +334,13 @@ class OpaqueTokenCodec:
 
     def invalid_token(self) -> PaginationServerError:
         error = self._config.invalid_token_error
-        exc = PaginationServerError(error["code"], error["message"])
+        details = dict(error)
+        code = details.pop("code")
+        message = details.pop("message", "Invalid token")
+        exc = PaginationServerError(code, message)
         exc.__module__ = self._config.service_name  # type: ignore[assignment]
+        for member, value in details.items():
+            setattr(exc, member, value)
         return exc
 
 
