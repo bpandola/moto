@@ -227,6 +227,9 @@ class PaginationConfig:
         self.result_key_attributes = result_key_attributes or unique_attribute or {}
         # Scalar result keys that hold per-page counts (e.g. DynamoDB Count).
         self.count_keys = count_keys or {}
+        list_keys = [k for k in self.result_keys if k not in self.count_keys]
+        # The only list that is paginated in "primary" mode.
+        self.primary_result_key = list_keys[0] if list_keys else None
         self.echo_params = echo_params or []
         self.invalid_token_error = invalid_token_error or {
             "code": "InvalidNextTokenException",
@@ -468,7 +471,7 @@ class Paginator:
                     entries.append(((item[attr],), key, item))
             entries.sort(key=lambda entry: entry[0])
             return entries
-        primary = [k for k in keys if k not in config.count_keys][0]
+        primary = config.primary_result_key
         items = jmespath.search(primary, full_response) or []
         # The backend is responsible for the order of the items.
         return [(self._marker_key(item), primary, item) for item in items]
@@ -525,6 +528,11 @@ class Paginator:
             if config.multi_result_mode == MultiResultMode.PARALLEL:
                 items = jmespath.search(key, full_response) or []
                 value = items[start : start + page_size]
+            elif (
+                config.multi_result_mode == MultiResultMode.PRIMARY
+                and key != config.primary_result_key
+            ):
+                value = jmespath.search(key, full_response) or []
             else:
                 value = [item for _, k, item in window if k == key]
             if not value and jmespath.search(key, full_response) is None:

@@ -176,6 +176,23 @@ def test_s3_list_objects_v2_opaque_merged() -> None:
     assert result["CommonPrefixes"] == prefixes
 
 
+def test_primary_mode_copies_other_result_keys_through() -> None:
+    # Messages are about the operation as a whole, not about individual results.
+    op = "GetMetricData"
+    full = {
+        # One datapoint each, because MaxDatapoints counts datapoints, not results.
+        "MetricDataResults": [{"Id": k, "Values": [1.0]} for k in keys(3)],
+        "Messages": [{"Code": "MaxMetricsExceeded", "Value": "Too many metrics"}],
+    }
+    config = get_client_pagination_model("cloudwatch", op)
+    server = Paginator(PaginationConfig.from_botocore(op, {"pagination": {op: config}}))
+
+    page = server.paginate(full, {"MaxDatapoints": 2})
+
+    assert page["MetricDataResults"] == full["MetricDataResults"][:2]  # type: ignore[index]
+    assert page["Messages"] == full["Messages"]
+
+
 def test_route53_three_part_token_at_next() -> None:
     # TODO: Real Route53 specially sorts the ListResourceRecordSets result
     # Not sure this test is valid. Maybe find a different service/operation.
