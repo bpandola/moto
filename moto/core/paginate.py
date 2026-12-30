@@ -130,7 +130,7 @@ _LAST_ITEM_PATH = re.compile(
 )
 
 
-class PaginationServerError(ServiceException):
+class PaginationError(ServiceException):
     """A client error to return to the caller (e.g. as an HTTP 400)."""
 
     pass
@@ -159,7 +159,7 @@ class OutputTokenSpec:
                 raise ValueError(f"Unsupported output_token expression: {expression}")
 
 
-class ServerPaginationConfig:
+class PaginationConfig:
     def __init__(
         self,
         operation_name: str,
@@ -274,7 +274,7 @@ class ServerPaginationConfig:
         operation_name: str,
         pagination_model: dict[str, Any],
         operation_model: Any = None,
-    ) -> ServerPaginationConfig:
+    ) -> PaginationConfig:
         """Build a config from a paginators-1.json entry.
 
         ``server_config`` holds any server-only keys.  When an
@@ -348,7 +348,7 @@ class OpaqueTokenCodec:
     be replayed with different filters.
     """
 
-    def __init__(self, config: ServerPaginationConfig, secret: bytes = b"change-me"):
+    def __init__(self, config: PaginationConfig, secret: bytes = b"change-me"):
         self._config = config
         self._secret = secret
 
@@ -381,22 +381,20 @@ class OpaqueTokenCodec:
         raw = json.dumps(bound, sort_keys=True, default=str).encode()
         return hashlib.sha256(raw).hexdigest()[:16]
 
-    def invalid_token(self) -> PaginationServerError:
+    def invalid_token(self) -> PaginationError:
         error = self._config.invalid_token_error
         details = dict(error)
         code = details.pop("code")
         message = details.pop("message", "Invalid token")
-        exc = PaginationServerError(code, message)
+        exc = PaginationError(code, message)
         exc.__module__ = self._config.service_name  # type: ignore[assignment]
         for member, value in details.items():
             setattr(exc, member, value)
         return exc
 
 
-class ServerPaginator:
-    def __init__(
-        self, config: ServerPaginationConfig, token_secret: bytes = b"change-me"
-    ):
+class Paginator:
+    def __init__(self, config: PaginationConfig, token_secret: bytes = b"change-me"):
         self._config = config
         self._codec = OpaqueTokenCodec(config, token_secret)
 
@@ -443,7 +441,7 @@ class ServerPaginator:
         if too_small or too_large:
             if config.page_size_policy == PageSizePolicy.ERROR:
                 error = config.invalid_page_size_error
-                raise PaginationServerError(
+                raise PaginationError(
                     error["code"],
                     error["message"].format(limit_key=config.limit_key, value=value),
                 )

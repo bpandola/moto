@@ -10,13 +10,13 @@ from typing import Any
 
 import botocore.session
 import pytest
-from botocore.paginate import Paginator
+from botocore.paginate import Paginator as ClientPaginator
 
 import moto
 from moto.core.paginate import (
-    PaginationServerError,
-    ServerPaginationConfig,
-    ServerPaginator,
+    PaginationConfig,
+    PaginationError,
+    Paginator,
     TokenPosition,
 )
 from moto.core.utils import (
@@ -46,9 +46,7 @@ def drive(
     client_cfg = get_client_pagination_model(service, op)
     server_cfg = dict(client_cfg) | (server_config or {})
     pagination_model = {"pagination": {op: server_cfg}}
-    server = ServerPaginator(
-        ServerPaginationConfig.from_botocore(op, pagination_model, model)
-    )
+    server = Paginator(PaginationConfig.from_botocore(op, pagination_model, model))
     calls: list[dict[str, Any]] = []
 
     def method(**kwargs: Any) -> dict[str, Any]:
@@ -56,7 +54,7 @@ def drive(
         return server.paginate(full, kwargs)
 
     op_model = SESSION.get_service_model(service).operation_model(op)
-    paginator: Paginator[Any] = Paginator(method, client_cfg, op_model)  # type: ignore[arg-type]
+    paginator: ClientPaginator[Any] = ClientPaginator(method, client_cfg, op_model)  # type: ignore[arg-type]
     return paginator.paginate(PaginationConfig=pconf), calls
 
 
@@ -101,7 +99,7 @@ def test_max_items_resume_with_starting_token() -> None:
 
 def test_bound_params_reject_changed_filter() -> None:
     full = {"Items": [{"Arn": k} for k in keys(10)]}
-    config = ServerPaginationConfig.from_botocore(
+    config = PaginationConfig.from_botocore(
         "ListAttachedLinks",
         {
             "pagination": {
@@ -112,17 +110,17 @@ def test_bound_params_reject_changed_filter() -> None:
             }
         },
     )
-    server = ServerPaginator(config)
+    server = Paginator(config)
     page = server.paginate(full, {"SinkIdentifier": "a", "MaxResults": 3})
-    with pytest.raises(PaginationServerError):
+    with pytest.raises(PaginationError):
         server.paginate(full, {"SinkIdentifier": "b", "NextToken": page["NextToken"]})
-    with pytest.raises(PaginationServerError):
+    with pytest.raises(PaginationError):
         server.paginate(full, {"NextToken": "garbage"})
 
 
 def test_page_size_derived_from_model() -> None:
     model = SESSION.get_service_model("oam").operation_model("ListAttachedLinks")
-    config = ServerPaginationConfig.from_botocore(
+    config = PaginationConfig.from_botocore(
         "ListAttachedLinks",
         {
             "pagination": {
@@ -136,8 +134,8 @@ def test_page_size_derived_from_model() -> None:
     )
     assert config.max_page_size == 1000
     assert config.invalid_token_error["code"] == "InvalidNextTokenException"
-    with pytest.raises(PaginationServerError):
-        ServerPaginator(config).paginate({"Items": []}, {"MaxResults": 5000})
+    with pytest.raises(PaginationError):
+        Paginator(config).paginate({"Items": []}, {"MaxResults": 5000})
 
 
 def test_s3_list_objects_merged_marker() -> None:
@@ -271,7 +269,7 @@ def test_every_shipped_config_builds() -> None:
         except Exception:
             continue
         for op in pagination["pagination"].keys():
-            ServerPaginationConfig.from_botocore(op, pagination)
+            PaginationConfig.from_botocore(op, pagination)
             built += 1
     assert built > 3000
 
@@ -287,7 +285,7 @@ DEFAULT_CLIENT_CONFIG = {
 def list_links_page(
     server_config: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
-    config = ServerPaginationConfig.from_botocore(
+    config = PaginationConfig.from_botocore(
         "ListAttachedLinks",
         {
             "pagination": {
@@ -299,7 +297,7 @@ def list_links_page(
         },
     )
     full = {"Items": [{"Arn": k} for k in keys(10)]}
-    return ServerPaginator(config).paginate(full, params)
+    return Paginator(config).paginate(full, params)
 
 
 def test_token_encoding_defaults_to_raw() -> None:
@@ -330,7 +328,7 @@ def test_token_encoding_opaque_roundtrip(token_position: str) -> None:
 @pytest.mark.parametrize("token", ["k0002", "garbage", "é"])
 def test_token_encoding_opaque_rejects_undecodable_token(token: str) -> None:
     config = {**MARKER_CONFIG, "token_encoding": "opaque"}
-    with pytest.raises(PaginationServerError) as exc:
+    with pytest.raises(PaginationError) as exc:
         list_links_page(config, {"NextToken": token})
     assert exc.value.code == "InvalidNextTokenException"
 
@@ -365,7 +363,7 @@ def test_token_encoding_invalid_config() -> None:
         list_links_page({**MARKER_CONFIG, "token_encoding": "base64"}, {})
     # The client reads this token from the last shard, so it can't be encoded.
     with pytest.raises(ValueError, match="can't be opaque"):
-        ServerPaginationConfig.from_botocore(
+        PaginationConfig.from_botocore(
             "DescribeStream",
             {
                 "pagination": {
@@ -398,7 +396,7 @@ def test_invalid_config_is_rejected(
     server_config: dict[str, object], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        ServerPaginationConfig.from_botocore(
+        PaginationConfig.from_botocore(
             "ListAttachedLinks",
             {
                 "pagination": {
@@ -419,7 +417,7 @@ def test_moto_extras_are_valid(path: Path) -> None:
     service_model = get_service_model(service)
     pagination_model = get_pagination_model(service)
     for operation in pagination_model["pagination"]:
-        ServerPaginationConfig.from_botocore(
+        PaginationConfig.from_botocore(
             operation,
             pagination_model,
             service_model.operation_model(operation),
