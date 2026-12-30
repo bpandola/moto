@@ -2800,11 +2800,6 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         prefix: str | None,
         delimiter: str | None,
     ) -> tuple[set[FakeKey], set[str]]:
-        """
-        The default value for the MaxKeys-argument is 100. This can be configured with an environment variable:
-
-        MOTO_S3_DEFAULT_MAX_KEYS=5
-        """
         if isinstance(bucket, FakeTableStorageBucket):
             raise MethodNotAllowed()
         key_results = set()
@@ -2842,15 +2837,8 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         bucket: FakeBucket,
         prefix: str | None,
         delimiter: str | None,
-        continuation_token: str | None,
         start_after: str | None,
-        max_keys: int,
     ) -> tuple[set[FakeKey | str], bool, str | None]:
-        """
-        The default value for the MaxKeys-argument is 100. This can be configured with an environment variable:
-
-        MOTO_S3_DEFAULT_MAX_KEYS=5
-        """
         if isinstance(bucket, FakeTableStorageBucket):
             raise MethodNotAllowed()
         result_keys, result_folders = self.list_objects(bucket, prefix, delimiter)
@@ -2858,19 +2846,11 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         all_keys = result_keys + result_folders  # type: ignore
         all_keys.sort(key=self._get_name)
 
-        if continuation_token or start_after:
-            limit = (
-                self._pagination_tokens.get(continuation_token)
-                if continuation_token
-                else start_after
-            )
+        if start_after:
+            limit = start_after
             all_keys = self._get_results_from_token(all_keys, limit)
 
-        truncated_keys, is_truncated, next_continuation_token = self._truncate_result(
-            all_keys, max_keys
-        )
-
-        return truncated_keys, is_truncated, next_continuation_token
+        return all_keys
 
     def _get_results_from_token(self, result_keys: Any, token: Any) -> Any:
         continuation_index = 0
@@ -2879,23 +2859,6 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
                 break
             continuation_index += 1
         return result_keys[continuation_index:]
-
-    def _truncate_result(self, result_keys: Any, max_keys: int) -> Any:
-        if max_keys == 0:
-            result_keys = []
-            is_truncated = False
-            next_continuation_token = None
-        elif len(result_keys) > max_keys:
-            is_truncated = True
-            result_keys = result_keys[:max_keys]
-            item = result_keys[-1]
-            key_id = item.name if isinstance(item, FakeKey) else item
-            next_continuation_token = md5_hash(key_id.encode("utf-8")).hexdigest()
-            self._pagination_tokens[next_continuation_token] = key_id
-        else:
-            is_truncated = False
-            next_continuation_token = None
-        return result_keys, is_truncated, next_continuation_token
 
     @staticmethod
     def _get_name(key: str | FakeKey) -> str:

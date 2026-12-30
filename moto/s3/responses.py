@@ -52,7 +52,6 @@ from .exceptions import (
     IllegalLocationConstraintException,
     IncompatibleLocationConstraintException,
     InvalidArgumentError,
-    InvalidContinuationToken,
     InvalidLocationConstraintException,
     InvalidMaxPartArgument,
     InvalidMaxPartNumberArgument,
@@ -433,6 +432,7 @@ class S3Response(BaseResponse):
             "HeadObject": "GetObject",
             "ListBuckets": "ListAllMyBuckets",
             "ListObjects": "ListBucket",
+            "ListObjectsV2": "ListBucket",
         }
         api_action = self._get_action()
         self.data["Action"] = api_to_iam.get(api_action, api_action)
@@ -926,7 +926,7 @@ class S3Response(BaseResponse):
         elif "encryption" in querystring:
             return self.get_bucket_encryption()
         elif querystring.get("list-type", [None])[0] == "2":
-            return self.list_objects_v2()
+            return self.call_action()
         elif "replication" in querystring:
             return self.get_bucket_replication()
         elif "ownershipControls" in querystring:
@@ -1027,42 +1027,24 @@ class S3Response(BaseResponse):
 
         return PaginatedResult(result)
 
-    def list_objects_v2(self) -> TYPE_RESPONSE:
+    def list_objects_v2(self) -> ActionResult:
         bucket = self.backend.get_bucket(self.bucket_name)
+        continuation_token = self._get_param("ContinuationToken")
+        prefix = self._get_param("Prefix")
+        delimiter = self._get_param("Delimiter")
+        encoding_type = self._get_param("EncodingType")
+        fetch_owner = self._get_param("FetchOwner")
+        # AWS ignores StartAfter when there is a ContinuationToken
+        start_after = None if continuation_token else self._get_param("StartAfter")
 
-        continuation_token = self.querystring.get("continuation-token", [None])[0]
-        if continuation_token is not None and continuation_token == "":
-            raise InvalidContinuationToken()
-
-        querystring = self._get_querystring(self.request, self.uri)
-        prefix = querystring.get("prefix", [None])[0]
-        if prefix and isinstance(prefix, bytes):
-            prefix = prefix.decode("utf-8")
-        delimiter = self.querystring.get("delimiter", [None])[0]
-
-        fetch_owner = self.querystring.get("fetch-owner", [False])[0]
-        max_keys = int(
-            self.querystring.get("max-keys", [settings.get_s3_default_max_keys()])[0]
-        )
-        start_after = self.querystring.get("start-after", [None])[0]
-        encoding_type = self.querystring.get("encoding-type", [None])[0]
-
-        (
-            truncated_keys,
-            is_truncated,
-            next_continuation_token,
-        ) = self.backend.list_objects_v2(
+        keys = self.backend.list_objects_v2(
             bucket=bucket,
             prefix=prefix,
             delimiter=delimiter,
-            continuation_token=continuation_token,
             start_after=start_after,
-            max_keys=max_keys,
         )
 
-        result_keys, result_folders = self._split_truncated_keys(truncated_keys)
-
-        key_count = len(result_keys) + len(result_folders)
+        result_keys, result_folders = self._split_truncated_keys(keys)
 
         if encoding_type == "url":
             prefix = urllib.parse.quote(prefix) if prefix else ""
@@ -1089,9 +1071,6 @@ class S3Response(BaseResponse):
         result: dict[str, Any] = {
             "Name": bucket.name,
             "Prefix": prefix or "",
-            "MaxKeys": max_keys,
-            "KeyCount": key_count,
-            "IsTruncated": is_truncated,
             "Contents": contents,
         }
         if delimiter:
@@ -1099,13 +1078,10 @@ class S3Response(BaseResponse):
             result["CommonPrefixes"] = [{"Prefix": folder} for folder in result_folders]
         if encoding_type:
             result["EncodingType"] = encoding_type
-        if next_continuation_token:
-            result["NextContinuationToken"] = next_continuation_token
-        if not continuation_token and start_after:
+        if start_after:
             result["StartAfter"] = start_after
 
-        self.data["Action"] = "ListObjectsV2"
-        return self.serialized(ActionResult(result))
+        return PaginatedResult(result)
 
     def list_object_versions(self) -> TYPE_RESPONSE:
         delimiter = self.querystring.get("delimiter", [None])[0]

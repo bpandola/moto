@@ -1380,17 +1380,25 @@ def test_delimiter_optional_in_response():
     assert resp.get("Delimiter") == "/"
 
 
-@pytest.mark.xfail
-@mock_aws
-def test_list_objects_with_max_keys_0():
+@s3_aws_verified
+@pytest.mark.aws_verified
+@pytest.mark.parametrize("operation", ["list_objects", "list_objects_v2"])
+def test_list_objects_with_max_keys_0(operation, bucket_name=None):
     s3_client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
-    bucket_name = str(uuid.uuid4())
-    s3_client.create_bucket(Bucket=bucket_name)
-    resp = s3_client.list_objects(Bucket=bucket_name, MaxKeys=0)
+    for key in ["key", "folder/key"]:
+        s3_client.put_object(Bucket=bucket_name, Key=key, Body=b"")
+
+    resp = getattr(s3_client, operation)(Bucket=bucket_name, MaxKeys=0, Delimiter="/")
     assert resp["Name"] == bucket_name
     assert resp["MaxKeys"] == 0
+    # The page is not truncated, even though the bucket has objects
     assert resp["IsTruncated"] is False
     assert "Contents" not in resp
+    assert "CommonPrefixes" not in resp
+    assert "NextMarker" not in resp
+    assert "NextContinuationToken" not in resp
+    if operation == "list_objects_v2":
+        assert resp["KeyCount"] == 0
 
 
 @mock_aws
@@ -1508,7 +1516,7 @@ def test_list_objects_v2_common_invalid_continuation_token():
             Delimiter="/",
             Prefix="test/",
             MaxKeys=max_keys,
-            ContinuationToken="",
+            ContinuationToken="garbage",
         )
     err = exc.value.response["Error"]
     assert err["Code"] == "InvalidArgument"
@@ -1573,11 +1581,10 @@ def test_list_objects_v2_truncated_response():
     assert "NextContinuationToken" not in resp
 
 
-@mock_aws
-def test_list_objects_v2_truncated_response_start_after():
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_list_objects_v2_truncated_response_start_after(bucket_name=None):
     s3_client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
-    bucket_name = str(uuid.uuid4())
-    s3_client.create_bucket(Bucket=bucket_name)
     s3_client.put_object(Bucket=bucket_name, Key="one", Body=b"1")
     s3_client.put_object(Bucket=bucket_name, Key="two", Body=b"22")
     s3_client.put_object(Bucket=bucket_name, Key="three", Body=b"333")
@@ -1631,37 +1638,65 @@ def test_list_objects_v2_fetch_owner():
     assert len(owner.keys()) == 2
 
 
-@mock_aws
-def test_list_objects_v2_truncate_combined_keys_and_folders():
+@s3_aws_verified
+@pytest.mark.aws_verified
+def test_list_objects_v2_truncate_combined_keys_and_folders(bucket_name=None):
     s3_client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
-    bucket_name = str(uuid.uuid4())
-    s3_client.create_bucket(Bucket=bucket_name)
-    s3_client.put_object(Bucket=bucket_name, Key="1/2", Body="")
-    s3_client.put_object(Bucket=bucket_name, Key="2", Body="")
-    s3_client.put_object(Bucket=bucket_name, Key="3/4", Body="")
-    s3_client.put_object(Bucket=bucket_name, Key="4", Body="")
+    for key in ["1/2", "2", "3/4", "4"]:
+        s3_client.put_object(Bucket=bucket_name, Key=key, Body="")
 
-    resp = s3_client.list_objects_v2(
-        Bucket=bucket_name, Prefix="", MaxKeys=2, Delimiter="/"
-    )
-    assert "Delimiter" in resp
+    def list_page(**kwargs):
+        resp = s3_client.list_objects_v2(
+            Bucket=bucket_name, Prefix="", Delimiter="/", **kwargs
+        )
+        keys = [c["Key"] for c in resp.get("Contents", [])]
+        prefixes = [p["Prefix"] for p in resp.get("CommonPrefixes", [])]
+        # Keys and prefixes are counted together
+        assert resp["KeyCount"] == len(keys) + len(prefixes)
+        assert resp["Delimiter"] == "/"
+        return resp, keys, prefixes
+
+    # Keys and prefixes share the MaxKeys budget, in lexicographical order
+    resp, keys, prefixes = list_page(MaxKeys=2)
+    assert (keys, prefixes) == (["2"], ["1/"])
+    assert resp["MaxKeys"] == 2
     assert resp["IsTruncated"] is True
-    assert resp["KeyCount"] == 2
-    assert len(resp["Contents"]) == 1
-    assert resp["Contents"][0]["Key"] == "2"
-    assert len(resp["CommonPrefixes"]) == 1
-    assert resp["CommonPrefixes"][0]["Prefix"] == "1/"
+    token = resp["NextContinuationToken"]
 
-    last_tail = resp["Contents"][-1]["Key"]
-    resp = s3_client.list_objects_v2(
-        Bucket=bucket_name, MaxKeys=2, Prefix="", Delimiter="/", StartAfter=last_tail
-    )
-    assert resp["KeyCount"] == 2
+    resp, keys, prefixes = list_page(MaxKeys=2, ContinuationToken=token)
+    assert (keys, prefixes) == (["4"], ["3/"])
     assert resp["IsTruncated"] is False
-    assert len(resp["Contents"]) == 1
-    assert resp["Contents"][0]["Key"] == "4"
-    assert len(resp["CommonPrefixes"]) == 1
-    assert resp["CommonPrefixes"][0]["Prefix"] == "3/"
+    assert resp["ContinuationToken"] == token
+    assert "NextContinuationToken" not in resp
+
+    # StartAfter resumes at the same position
+    resp, keys, prefixes = list_page(MaxKeys=2, StartAfter="2")
+    assert (keys, prefixes) == (["4"], ["3/"])
+    assert resp["IsTruncated"] is False
+    assert resp["StartAfter"] == "2"
+    assert "NextContinuationToken" not in resp
+
+    # StartAfter is ignored when there is a ContinuationToken
+    resp, keys, prefixes = list_page(MaxKeys=2, ContinuationToken=token, StartAfter="4")
+    assert (keys, prefixes) == (["4"], ["3/"])
+    assert "StartAfter" not in resp
+
+    # A prefix is skipped if StartAfter is the prefix itself, or a key inside it
+    for start_after in ["1/", "1/2"]:
+        _, keys, prefixes = list_page(StartAfter=start_after)
+        assert (keys, prefixes) == (["2", "4"], ["3/"])
+
+    # Pages can end on a prefix, and that prefix is not repeated on the next page
+    pages = []
+    kwargs = {}
+    for _ in range(4):
+        resp, keys, prefixes = list_page(MaxKeys=1, **kwargs)
+        pages.append((keys, prefixes))
+        if not resp["IsTruncated"]:
+            break
+        kwargs = {"ContinuationToken": resp["NextContinuationToken"]}
+    assert pages == [([], ["1/"]), (["2"], []), ([], ["3/"]), (["4"], [])]
+    assert resp["IsTruncated"] is False
 
 
 @mock_aws
