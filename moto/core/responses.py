@@ -100,9 +100,9 @@ class PaginatedResult(ActionResult):
         # Copy so the derived defaults below don't modify the cached model
         paging_config = dict(get_pagination_model(service_name)[operation_name])
 
-        kwargs = context.response.params
-        if isinstance(kwargs, XFormedDict):
-            kwargs = kwargs.original_dict()
+        params = context.response.params
+        if isinstance(params, XFormedDict):
+            params = params.original_dict()
 
         from .paginate import ServerPaginationConfig, ServerPaginator
 
@@ -110,7 +110,7 @@ class PaginatedResult(ActionResult):
             operation_name, paging_config, paging_config, context.operation_model
         )
         paginator = ServerPaginator(config)
-        self._result = paginator.paginate(self._result, kwargs)
+        self._result = paginator.paginate(self._result, params)
         return super().execute_result(context)
 
 
