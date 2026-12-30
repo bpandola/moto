@@ -4,17 +4,15 @@
     "pagination": {
       "ListBuckets": {
         "limit_default": 10000,
-        "unique_attribute": "Name",
-      "token_strategy":"opaque",
+        "token_strategy":"marker",
         "token_encoding": "opaque",
-        "token_attributes": ["name"],
+        "token_attributes": ["Name"],
         "marker_match": "ordered",
-        "bound_params": [],
-        "token_position": "at_next",
+        "token_position": "after_last",
         "invalid_token_error": {
           "code": "InvalidArgument",
           "message": "The continuation token provided is incorrect",
-          "ArgumentName": "continuation-token"
+          "argument_name": "continuation-token"
         }
       }
     }
