@@ -8,7 +8,7 @@
         "token_encoding": "opaque",
         "token_attributes": ["Name"],
         "marker_match": "ordered",
-        "token_position": "after_last",
+        "token_position": "at_last",
         "invalid_token_error": {
           "code": "InvalidArgument",
           "message": "The continuation token provided is incorrect",

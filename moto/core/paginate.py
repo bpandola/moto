@@ -28,6 +28,7 @@ import hmac
 import json
 import re
 import time
+from enum import Enum
 from typing import Any
 
 import jmespath
@@ -36,6 +37,12 @@ from botocore.utils import set_value_from_jmespath
 from moto.core.utils import get_value
 
 from .exceptions import ServiceException
+
+
+class TokenPosition(str, Enum):
+    EXCLUSIVE_START = "at_last"
+    INCLUSIVE_START = "at_next"
+
 
 # Server-side keys that may be added to a pagination config, either inline in
 # paginators-1.json or in a separate file merged in like sdk-extras.
@@ -77,7 +84,7 @@ KEY_CHOICES = {
     "page_size_policy": ("clamp", "error"),
     "token_strategy": ("opaque", "marker"),
     "token_encoding": ("raw", "opaque"),
-    "token_position": ("after_last", "at_next"),
+    "token_position": (TokenPosition.EXCLUSIVE_START, TokenPosition.INCLUSIVE_START),
     "marker_match": ("ordered", "exact"),
     "multi_result_mode": ("primary", "parallel", "merged"),
 }
@@ -137,7 +144,7 @@ class ServerPaginationConfig:
         token_strategy: str | None = None,
         token_encoding: str = "raw",
         token_attributes: list[Any] | None = None,
-        token_position: str = "after_last",
+        token_position: str = TokenPosition.EXCLUSIVE_START,
         marker_match: str = "ordered",
         bound_params: list[str] | None = None,
         token_ttl: int | None = None,
@@ -452,8 +459,12 @@ class ServerPaginator:
                 index = keys.index(marker)
             except ValueError:
                 raise self._codec.invalid_token()
-            return index + 1 if config.token_position == "after_last" else index
-        if config.token_position == "after_last":
+            return (
+                index + 1
+                if config.token_position == TokenPosition.EXCLUSIVE_START
+                else index
+            )
+        if config.token_position == TokenPosition.EXCLUSIVE_START:
             return bisect.bisect_right(keys, marker)
         return bisect.bisect_left(keys, marker)
 
@@ -495,7 +506,7 @@ class ServerPaginator:
             values = [self._codec.encode(start + page_len, params)]
         else:
             index = start + page_len
-            if config.token_position == "after_last":
+            if config.token_position == TokenPosition.EXCLUSIVE_START:
                 index -= 1
             item = entries[index][2]
             if config.multi_result_mode == "merged":

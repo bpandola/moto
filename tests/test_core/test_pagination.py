@@ -18,6 +18,7 @@ from moto.core.paginate import (
     PaginationServerError,
     ServerPaginationConfig,
     ServerPaginator,
+    TokenPosition,
 )
 from moto.core.utils import (
     get_pagination_model,
@@ -290,7 +291,9 @@ def test_token_encoding_defaults_to_raw() -> None:
     assert page["NextToken"] == "k0002"
 
 
-@pytest.mark.parametrize("token_position", ["after_last", "at_next"])
+@pytest.mark.parametrize(
+    "token_position", [TokenPosition.EXCLUSIVE_START, TokenPosition.INCLUSIVE_START]
+)
 def test_token_encoding_opaque_roundtrip(token_position: str) -> None:
     config = {
         **MARKER_CONFIG,
