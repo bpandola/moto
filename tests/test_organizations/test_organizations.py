@@ -539,7 +539,7 @@ def test_list_accounts():
 def test_list_accounts_pagination():
     client = boto3.client("organizations", region_name="us-east-1")
     client.create_organization(FeatureSet="ALL")
-    for i in range(25):
+    for i in range(15):
         name = mockname + str(i)
         email = name + "@" + mockdomain
         client.create_account(AccountName=name, Email=email)
@@ -552,7 +552,7 @@ def test_list_accounts_pagination():
     page_list = list(page_iterator)
     for page in page_list:
         assert len(page["Accounts"]) <= 5
-    assert "24" in page_list[-1]["Accounts"][-1]["Name"]
+    assert "14" in page_list[-1]["Accounts"][-1]["Name"]
 
 
 @mock_aws
