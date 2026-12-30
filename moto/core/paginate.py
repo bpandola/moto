@@ -20,6 +20,8 @@ Example::
     page = ServerPaginator(config).paginate(full_response, request_params)
 """
 
+from __future__ import annotations
+
 import base64
 import bisect
 import copy
@@ -39,9 +41,35 @@ from moto.core.utils import get_value
 from .exceptions import ServiceException
 
 
+class MarkerMatch(str, Enum):
+    EXACT = "exact"
+    ORDERED = "ordered"
+
+
+class MultiResultMode(str, Enum):
+    MERGED = "merged"
+    PARALLEL = "parallel"
+    PRIMARY = "primary"
+
+
+class PageSizePolicy(str, Enum):
+    CLAMP = "clamp"
+    ERROR = "error"
+
+
+class TokenEncoding(str, Enum):
+    OPAQUE = "opaque"
+    RAW = "raw"
+
+
 class TokenPosition(str, Enum):
     EXCLUSIVE_START = "at_last"
     INCLUSIVE_START = "at_next"
+
+
+class TokenStrategy(str, Enum):
+    MARKER = "marker"
+    OFFSET = "offset"
 
 
 # Server-side keys that may be added to a pagination config, either inline in
@@ -73,6 +101,8 @@ CLIENT_KEYS = {
     "result_key",
     "limit_key",
     "more_results",
+}
+CLIENT_KEYS_TO_IGNORE = {
     "non_aggregate_keys",
 }
 
@@ -81,12 +111,16 @@ LEGACY_KEYS = {"limit_default", "unique_attribute", "fail_on_invalid_token"}
 
 # The allowed values of the server-side keys that are a choice.
 KEY_CHOICES = {
-    "page_size_policy": ("clamp", "error"),
-    "token_strategy": ("opaque", "marker"),
-    "token_encoding": ("raw", "opaque"),
+    "marker_match": (MarkerMatch.EXACT, MarkerMatch.ORDERED),
+    "multi_result_mode": (
+        MultiResultMode.MERGED,
+        MultiResultMode.PARALLEL,
+        MultiResultMode.PRIMARY,
+    ),
+    "page_size_policy": (PageSizePolicy.CLAMP, PageSizePolicy.ERROR),
+    "token_encoding": (TokenEncoding.OPAQUE, TokenEncoding.RAW),
     "token_position": (TokenPosition.EXCLUSIVE_START, TokenPosition.INCLUSIVE_START),
-    "marker_match": ("ordered", "exact"),
-    "multi_result_mode": ("primary", "parallel", "merged"),
+    "token_strategy": (TokenStrategy.MARKER, TokenStrategy.OFFSET),
 }
 
 _SIMPLE_PATH = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$")
@@ -134,21 +168,20 @@ class ServerPaginationConfig:
         result_key: Any,
         limit_key: str | None = None,
         more_results: str | None = None,
-        non_aggregate_keys: list[str] | None = None,
         default_page_size: int | None = None,
         # Dupe of above for current configs
         limit_default: int | None = None,
         max_page_size: int | None = None,
         min_page_size: int = 1,
-        page_size_policy: str = "clamp",
+        page_size_policy: str = PageSizePolicy.CLAMP,
         token_strategy: str | None = None,
-        token_encoding: str = "raw",
+        token_encoding: str = TokenEncoding.RAW,
         token_attributes: list[Any] | None = None,
         token_position: str = TokenPosition.EXCLUSIVE_START,
-        marker_match: str = "ordered",
+        marker_match: str = MarkerMatch.ORDERED,
         bound_params: list[str] | None = None,
         token_ttl: int | None = None,
-        multi_result_mode: str = "primary",
+        multi_result_mode: str = MultiResultMode.PRIMARY,
         result_key_attributes: Any | None = None,
         # Dupe of above for current configs
         unique_attribute: Any | None = None,
@@ -168,7 +201,6 @@ class ServerPaginationConfig:
         self.result_keys = _as_list(result_key)
         self.limit_key = limit_key
         self.more_results = more_results
-        self.non_aggregate_keys = non_aggregate_keys or []
 
         self.max_page_size = max_page_size
         self.min_page_size = min_page_size
@@ -178,7 +210,9 @@ class ServerPaginationConfig:
         self.page_size_policy = page_size_policy
 
         derived = [t.derived_attribute for t in self.output_tokens]
-        self.token_strategy = token_strategy or ("marker" if any(derived) else "opaque")
+        self.token_strategy = token_strategy or (
+            TokenStrategy.MARKER if any(derived) else TokenStrategy.OFFSET
+        )
         # How marker tokens are presented to the client: "raw" returns the marker
         # as is, "opaque" encodes it.  Offset tokens are always encoded.
         self.token_encoding = token_encoding
@@ -217,7 +251,7 @@ class ServerPaginationConfig:
                 raise error("marker tokens need token_attributes")
             if len(self.token_attributes) != len(self.input_tokens):
                 raise error("token_attributes must match input_token one to one")
-        if self.token_encoding == "opaque" and not all(
+        if self.token_encoding == TokenEncoding.OPAQUE and not all(
             t.write_path for t in self.output_tokens
         ):
             # The client reads these tokens straight from the last item.
@@ -238,26 +272,34 @@ class ServerPaginationConfig:
     def from_botocore(
         cls,
         operation_name: str,
-        client_config: dict[str, Any],
-        server_config: dict[str, Any] | None = None,
+        pagination_model: dict[str, Any],
         operation_model: Any = None,
-    ) -> "ServerPaginationConfig":
+    ) -> ServerPaginationConfig:
         """Build a config from a paginators-1.json entry.
 
         ``server_config`` holds any server-only keys.  When an
         ``OperationModel`` is given, page size bounds and the invalid token
         error code are derived from it unless set explicitly.
         """
-        unknown = set(server_config or {}) - SERVER_KEYS - CLIENT_KEYS - LEGACY_KEYS
+        config = pagination_model["pagination"][operation_name]
+        unknown = (
+            set(config or {})
+            - SERVER_KEYS
+            - CLIENT_KEYS
+            - LEGACY_KEYS
+            - CLIENT_KEYS_TO_IGNORE
+        )
         if unknown:
             raise ValueError(
                 f"{operation_name}: unknown pagination keys: {sorted(unknown)}"
             )
-        kwargs = {k: v for k, v in client_config.items() if k in CLIENT_KEYS}
+        valid_keys = SERVER_KEYS | CLIENT_KEYS | LEGACY_KEYS
+        kwargs = {}
         if operation_model is not None:
-            _validate_params(operation_name, server_config or {}, operation_model)
-            kwargs.update(_derive_from_model(client_config, operation_model))
-        kwargs.update(server_config or {})
+            kwargs.update(_derive_from_model(config, operation_model))
+        kwargs.update({k: v for k, v in config.items() if k in valid_keys})
+        if operation_model is not None:
+            _validate_params(operation_name, kwargs or {}, operation_model)
         return cls(operation_name, **kwargs)
 
 
@@ -358,21 +400,23 @@ class ServerPaginator:
         self._config = config
         self._codec = OpaqueTokenCodec(config, token_secret)
 
-    def paginate(self, full_response: Any, params: dict[str, Any]) -> dict[str, Any]:
-        """Return one page of ``full_response`` for the request ``params``.
+    def paginate(self, full_result: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """Return one page of ``full_result`` for the request ``params``.
 
         ``full_response`` is the complete response dict, with every result at
         its ``result_key`` path and any non-aggregate fields filled in.
         """
         config = self._config
         page_size = self._resolve_page_size(params)
-        entries = self._collect_entries(full_response)
+        entries = self._collect_entries(full_result)
         start = self._resolve_start(entries, params)
         window = entries[start : start + page_size]
         truncated = start + page_size < len(entries)
 
-        page = copy.deepcopy(full_response)
-        self._write_results(page, full_response, window, start, page_size)
+        # TODO: Can we have a custom copy where we just shallow copy and ignore any result keys?
+        # Like, just copy the shell of the result, not including any of the to-be-paginated key
+        page = copy.deepcopy(full_result)
+        self._write_results(page, full_result, window, start, page_size)
         for spec in config.output_tokens:
             if spec.write_path:
                 _delete_path(page, spec.write_path)
@@ -397,7 +441,7 @@ class ServerPaginator:
         too_small = value < config.min_page_size
         too_large = config.max_page_size and value > config.max_page_size
         if too_small or too_large:
-            if config.page_size_policy == "error":
+            if config.page_size_policy == PageSizePolicy.ERROR:
                 error = config.invalid_page_size_error
                 raise PaginationServerError(
                     error["code"],
@@ -418,7 +462,7 @@ class ServerPaginator:
         """
         config = self._config
         keys = config.result_keys
-        if config.multi_result_mode == "merged":
+        if config.multi_result_mode == MultiResultMode.MERGED:
             entries: list[Any] = []
             for key in keys:
                 attr = config.result_key_attributes[key]
@@ -432,7 +476,7 @@ class ServerPaginator:
         return [(self._marker_key(item), primary, item) for item in items]
 
     def _marker_key(self, item: Any) -> tuple[Any, ...] | None:
-        if self._config.token_strategy != "marker":
+        if self._config.token_strategy != TokenStrategy.MARKER:
             return None
         return tuple(
             _sortable(_project(item, attr)) for attr in self._config.token_attributes
@@ -443,18 +487,18 @@ class ServerPaginator:
         values: list[Any] = [params.get(name) for name in config.input_tokens]
         if all(v in (None, "") for v in values):
             return 0
-        if config.token_strategy == "opaque":
+        if config.token_strategy == TokenStrategy.OFFSET:
             offset = self._codec.decode(values[0], params)
             if not 0 <= offset <= len(entries):
                 raise self._codec.invalid_token()
             return offset
-        if config.token_encoding == "opaque":
+        if config.token_encoding == TokenEncoding.OPAQUE:
             values = [
                 v if v in (None, "") else self._codec.decode(v, params) for v in values
             ]
         marker = tuple(_sortable(v) for v in values)
         keys = [entry[0] for entry in entries]
-        if config.marker_match == "exact":
+        if config.marker_match == MarkerMatch.EXACT:
             try:
                 index = keys.index(marker)
             except ValueError:
@@ -480,7 +524,7 @@ class ServerPaginator:
         for key in config.result_keys:
             if key in config.count_keys:
                 continue
-            if config.multi_result_mode == "parallel":
+            if config.multi_result_mode == MultiResultMode.PARALLEL:
                 items = jmespath.search(key, full_response) or []
                 value = items[start : start + page_size]
             else:
@@ -502,18 +546,18 @@ class ServerPaginator:
         params: dict[str, Any],
     ) -> None:
         config = self._config
-        if config.token_strategy == "opaque":
+        if config.token_strategy == TokenStrategy.OFFSET:
             values = [self._codec.encode(start + page_len, params)]
         else:
             index = start + page_len
             if config.token_position == TokenPosition.EXCLUSIVE_START:
                 index -= 1
             item = entries[index][2]
-            if config.multi_result_mode == "merged":
+            if config.multi_result_mode == MultiResultMode.MERGED:
                 values = [entries[index][0][0]]
             else:
                 values = [_project(item, attr) for attr in config.token_attributes]
-            if config.token_encoding == "opaque":
+            if config.token_encoding == TokenEncoding.OPAQUE:
                 values = [
                     None if v is None else self._codec.encode(v, params) for v in values
                 ]

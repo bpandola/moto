@@ -5,8 +5,8 @@
       "ListBuckets": {
         "limit_default": 10000,
         "token_strategy":"marker",
-        "token_encoding": "opaque",
         "token_attributes": ["Name"],
+        "token_encoding": "opaque",
         "marker_match": "ordered",
         "token_position": "at_last",
         "invalid_token_error": {

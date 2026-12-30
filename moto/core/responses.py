@@ -97,8 +97,7 @@ class PaginatedResult(ActionResult):
     def execute_result(self, context: ActionContext) -> TYPE_RESPONSE:
         service_name = str(context.service_model.service_name)
         operation_name = str(context.operation_model.name)
-        # Copy so the derived defaults below don't modify the cached model
-        paging_config = dict(get_pagination_model(service_name)[operation_name])
+        paging_model = get_pagination_model(service_name)
 
         params = context.response.params
         if isinstance(params, XFormedDict):
@@ -107,7 +106,7 @@ class PaginatedResult(ActionResult):
         from .paginate import ServerPaginationConfig, ServerPaginator
 
         config = ServerPaginationConfig.from_botocore(
-            operation_name, paging_config, paging_config, context.operation_model
+            operation_name, paging_model, context.operation_model
         )
         paginator = ServerPaginator(config)
         self._result = paginator.paginate(self._result, params)

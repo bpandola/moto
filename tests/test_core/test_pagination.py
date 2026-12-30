@@ -5,7 +5,6 @@ client-side Paginator and checks that build_full_result() reproduces the full,
 unpaginated data.
 """
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -29,25 +28,26 @@ from moto.core.utils import (
 SESSION = botocore.session.get_session()
 
 
-def client_cfg(service: str, version: str, op: str) -> Any:
-    # Loaded through botocore so sdk-extras files are merged in.
+def get_client_pagination_model(service: str, op: str) -> Any:
+    # Loaded through botocore so moto-extras are not merged in.
     loader = SESSION.get_component("data_loader")
-    model = loader.load_service_model(service, "paginators-1", version)
+    model = loader.load_service_model(service, "paginators-1")
     return model["pagination"][op]
 
 
 def drive(
     service: str,
-    version: str,
     op: str,
     full: dict[str, Any],
     server_config: dict[str, Any] | None = None,
     model: Any = None,
     **pconf: Any,
 ) -> tuple[Any, list[dict[str, Any]]]:
-    cfg = client_cfg(service, version, op)
+    client_cfg = get_client_pagination_model(service, op)
+    server_cfg = dict(client_cfg) | (server_config or {})
+    pagination_model = {"pagination": {op: server_cfg}}
     server = ServerPaginator(
-        ServerPaginationConfig.from_botocore(op, cfg, server_config, model)
+        ServerPaginationConfig.from_botocore(op, pagination_model, model)
     )
     calls: list[dict[str, Any]] = []
 
@@ -56,7 +56,7 @@ def drive(
         return server.paginate(full, kwargs)
 
     op_model = SESSION.get_service_model(service).operation_model(op)
-    paginator: Paginator[Any] = Paginator(method, cfg, op_model)  # type: ignore[arg-type]
+    paginator: Paginator[Any] = Paginator(method, client_cfg, op_model)  # type: ignore[arg-type]
     return paginator.paginate(PaginationConfig=pconf), calls
 
 
@@ -70,7 +70,6 @@ def test_opaque_next_token_roundtrip(page_size: int) -> None:
     full = {"Items": items}
     result = drive(
         "oam",
-        "2022-06-10",
         "ListAttachedLinks",
         full,
         PageSize=page_size,
@@ -86,7 +85,6 @@ def test_max_items_resume_with_starting_token() -> None:
     while True:
         pages, _ = drive(
             "oam",
-            "2022-06-10",
             "ListAttachedLinks",
             full,
             PageSize=4,
@@ -105,8 +103,14 @@ def test_bound_params_reject_changed_filter() -> None:
     full = {"Items": [{"Arn": k} for k in keys(10)]}
     config = ServerPaginationConfig.from_botocore(
         "ListAttachedLinks",
-        client_cfg("oam", "2022-06-10", "ListAttachedLinks"),
-        {"bound_params": ["SinkIdentifier"]},
+        {
+            "pagination": {
+                "ListAttachedLinks": dict(
+                    get_client_pagination_model("oam", "ListAttachedLinks")
+                    | {"bound_params": ["SinkIdentifier"]}
+                )
+            }
+        },
     )
     server = ServerPaginator(config)
     page = server.paginate(full, {"SinkIdentifier": "a", "MaxResults": 3})
@@ -120,8 +124,14 @@ def test_page_size_derived_from_model() -> None:
     model = SESSION.get_service_model("oam").operation_model("ListAttachedLinks")
     config = ServerPaginationConfig.from_botocore(
         "ListAttachedLinks",
-        client_cfg("oam", "2022-06-10", "ListAttachedLinks"),
-        {"page_size_policy": "error"},
+        {
+            "pagination": {
+                "ListAttachedLinks": dict(
+                    get_client_pagination_model("oam", "ListAttachedLinks")
+                    | {"page_size_policy": "error"}
+                )
+            }
+        },
         model,
     )
     assert config.max_page_size == 1000
@@ -142,9 +152,7 @@ def test_s3_list_objects_merged_marker() -> None:
         },
         "echo_params": ["Marker", "MaxKeys"],
     }
-    pages, calls = drive(
-        "s3", "2006-03-01", "ListObjects", full, server_config, PageSize=4
-    )
+    pages, calls = drive("s3", "ListObjects", full, server_config, PageSize=4)
     result = pages.build_full_result()
     assert result["Contents"] == contents
     assert result["CommonPrefixes"] == prefixes
@@ -163,9 +171,9 @@ def test_s3_list_objects_v2_opaque_merged() -> None:
             "CommonPrefixes": "Prefix",
         },
     }
-    result = drive(
-        "s3", "2006-03-01", "ListObjectsV2", full, server_config, PageSize=3
-    )[0].build_full_result()
+    result = drive("s3", "ListObjectsV2", full, server_config, PageSize=3)[
+        0
+    ].build_full_result()
     assert result["Contents"] == contents
     assert result["CommonPrefixes"] == prefixes
 
@@ -189,7 +197,6 @@ def test_route53_three_part_token_at_next() -> None:
     }
     result = drive(
         "route53",
-        "2013-04-01",
         "ListResourceRecordSets",
         full,
         server_config,
@@ -207,7 +214,7 @@ def test_kinesis_derived_token_and_nested_paths() -> None:
             "Shards": shards,
         }
     }
-    pages, calls = drive("kinesis", "2013-12-02", "DescribeStream", full, PageSize=3)
+    pages, calls = drive("kinesis", "DescribeStream", full, PageSize=3)
     result = pages.build_full_result()
     assert result["StreamDescription"]["Shards"] == shards
     assert result["StreamDescription"]["StreamName"] == "s"
@@ -217,9 +224,7 @@ def test_kinesis_derived_token_and_nested_paths() -> None:
 def test_cloudfront_nested_tokens_and_more_results() -> None:
     items = [{"Id": k} for k in keys(10)]
     full = {"DistributionList": {"Items": items, "Quantity": 10}}
-    pages, calls = drive(
-        "cloudfront", "2020-05-31", "ListDistributions", full, PageSize=4
-    )
+    pages, calls = drive("cloudfront", "ListDistributions", full, PageSize=4)
     result = pages.build_full_result()
     assert result["DistributionList"]["Items"] == items
     assert len(calls) == 3
@@ -234,7 +239,7 @@ def test_dynamodb_map_token_and_count_keys() -> None:
         "marker_match": "exact",
         "count_keys": {"Count": "Items", "ScannedCount": "Items"},
     }
-    result = drive("dynamodb", "2012-08-10", "Scan", full, server_config, PageSize=4)[
+    result = drive("dynamodb", "Scan", full, server_config, PageSize=4)[
         0
     ].build_full_result()
     assert result["Items"] == items
@@ -250,7 +255,7 @@ def test_s3_list_parts_integer_marker() -> None:
         "token_strategy": "marker",
         "token_attributes": ["PartNumber"],
     }
-    result = drive("s3", "2006-03-01", "ListParts", full, server_config, PageSize=3)[
+    result = drive("s3", "ListParts", full, server_config, PageSize=3)[
         0
     ].build_full_result()
     assert result["Parts"] == parts
@@ -265,13 +270,18 @@ def test_every_shipped_config_builds() -> None:
             pagination = loader.load_service_model(service, "paginators-1")
         except Exception:
             continue
-        for op, cfg in pagination["pagination"].items():
-            ServerPaginationConfig.from_botocore(op, cfg)
+        for op in pagination["pagination"].keys():
+            ServerPaginationConfig.from_botocore(op, pagination)
             built += 1
     assert built > 3000
 
 
 MARKER_CONFIG = {"token_strategy": "marker", "token_attributes": ["Arn"]}
+DEFAULT_CLIENT_CONFIG = {
+    "input_token": "Marker",
+    "output_token": "Marker",
+    "result_key": "Result",
+}
 
 
 def list_links_page(
@@ -279,8 +289,14 @@ def list_links_page(
 ) -> dict[str, Any]:
     config = ServerPaginationConfig.from_botocore(
         "ListAttachedLinks",
-        client_cfg("oam", "2022-06-10", "ListAttachedLinks"),
-        server_config,
+        {
+            "pagination": {
+                "ListAttachedLinks": dict(
+                    get_client_pagination_model("oam", "ListAttachedLinks")
+                    | server_config
+                )
+            }
+        },
     )
     full = {"Items": [{"Arn": k} for k in keys(10)]}
     return ServerPaginator(config).paginate(full, params)
@@ -305,7 +321,7 @@ def test_token_encoding_opaque_roundtrip(token_position: str) -> None:
 
     items = [{"Arn": k} for k in keys(10)]
     pages, calls = drive(
-        "oam", "2022-06-10", "ListAttachedLinks", {"Items": items}, config, PageSize=3
+        "oam", "ListAttachedLinks", {"Items": items}, config, PageSize=3
     )
     assert pages.build_full_result()["Items"] == items
     assert len(calls) == 4
@@ -334,7 +350,6 @@ def test_token_encoding_opaque_multiple_tokens() -> None:
     }
     pages, calls = drive(
         "route53",
-        "2013-04-01",
         "ListResourceRecordSets",
         {"ResourceRecordSets": records},
         config,
@@ -352,8 +367,14 @@ def test_token_encoding_invalid_config() -> None:
     with pytest.raises(ValueError, match="can't be opaque"):
         ServerPaginationConfig.from_botocore(
             "DescribeStream",
-            client_cfg("kinesis", "2013-12-02", "DescribeStream"),
-            {"token_encoding": "opaque"},
+            {
+                "pagination": {
+                    "DescribeStream": dict(
+                        get_client_pagination_model("kinesis", "DescribeStream")
+                        | {"token_encoding": "opaque"}
+                    )
+                }
+            },
         )
 
 
@@ -363,10 +384,10 @@ def test_token_encoding_invalid_config() -> None:
         ({"token_postion": "at_next"}, "unknown pagination keys"),
         ({"token_position": "after_at"}, "invalid token_position"),
         ({"marker_match": "opaque"}, "invalid marker_match"),
-        ({"token_strategy": "offset"}, "invalid token_strategy"),
+        ({"token_strategy": "opaque"}, "invalid token_strategy"),
         ({"multi_result_mode": "zip"}, "invalid multi_result_mode"),
         ({"page_size_policy": "reject"}, "invalid page_size_policy"),
-        ({"token_attributes": ["Arn", "Id"]}, "one to one"),
+        ({"token_attributes": ["Arn", "Id"], "token_strategy": "marker"}, "one to one"),
         ({"multi_result_mode": "merged"}, "result_key_attributes"),
         ({"invalid_token_error": "InvalidMarkerException"}, "code and a message"),
         ({"bound_params": ["SinkId"]}, "bound_params not in the request"),
@@ -379,8 +400,11 @@ def test_invalid_config_is_rejected(
     with pytest.raises(ValueError, match=message):
         ServerPaginationConfig.from_botocore(
             "ListAttachedLinks",
-            client_cfg("oam", "2022-06-10", "ListAttachedLinks"),
-            {**MARKER_CONFIG, **server_config},
+            {
+                "pagination": {
+                    "ListAttachedLinks": dict(DEFAULT_CLIENT_CONFIG | server_config)
+                }
+            },
             SESSION.get_service_model("oam").operation_model("ListAttachedLinks"),
         )
 
@@ -393,11 +417,10 @@ EXTRAS = sorted(MOTO_ROOT.glob("*/*/paginators-1.moto-extras.json"))
 def test_moto_extras_are_valid(path: Path) -> None:
     service = service_name_from_moto_package_name(path.parts[-3])
     service_model = get_service_model(service)
-    pagination = get_pagination_model(service)
-    for operation in json.loads(path.read_text())["merge"]["pagination"]:
+    pagination_model = get_pagination_model(service)
+    for operation in pagination_model["pagination"]:
         ServerPaginationConfig.from_botocore(
             operation,
-            pagination[operation],
-            pagination[operation],
+            pagination_model,
             service_model.operation_model(operation),
         )

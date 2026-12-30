@@ -105,7 +105,7 @@ The server can't fix these (see [section 6](#6-limitations-and-next-steps)).
 `boto_truncate_amount` resume-token field belong to the runtime API in
 `paginate.py`. None of them appear in the data files.
 
-## 2. The contract the server must honour
+## 2. The contract the server must honor
 
 These rules come from how `paginate.py` consumes pages:
 
@@ -122,7 +122,7 @@ These rules come from how `paginate.py` consumes pages:
 
 ## 3. Proposed additional configuration keys
 
-Store these in a new `paginators-1.server.json` with the same `merge` format as
+Store these in a new `paginators-1.moto-extras.json` with the same `merge` format as
 `paginators-1.sdk-extras.json`, so the client never loads them. They could also
 go under a `"server"` sub-object of each operation entry. Most of them can be
 derived automatically, which the "Default / derivation" column describes.
