@@ -216,6 +216,8 @@ class PaginationConfig:
         # How marker tokens are presented to the client: "raw" returns the marker
         # as is, "opaque" encodes it.  Offset tokens are always encoded.
         self.token_encoding = token_encoding
+        if self.token_strategy == TokenStrategy.OFFSET:
+            self.token_encoding = TokenEncoding.OPAQUE
         self.token_attributes = token_attributes or derived
         self.token_position = token_position
         self.marker_match = marker_match
@@ -412,7 +414,8 @@ class Paginator:
         entries = self._collect_entries(full_result)
         start = self._resolve_start(entries, params)
         window = entries[start : start + page_size]
-        truncated = start + page_size < len(entries)
+        # An empty page can't make progress, so it is never truncated (S3 MaxKeys=0)
+        truncated = page_size > 0 and start + page_size < len(entries)
 
         # TODO: Can we have a custom copy where we just shallow copy and ignore any result keys?
         # Like, just copy the shell of the result, not including any of the to-be-paginated key
