@@ -432,6 +432,7 @@ class S3Response(BaseResponse):
             "CopyObject": "PutObject",
             "HeadObject": "GetObject",
             "ListBuckets": "ListAllMyBuckets",
+            "ListObjects": "ListBucket",
         }
         api_action = self._get_action()
         self.data["Action"] = api_to_iam.get(api_action, api_action)
@@ -931,7 +932,7 @@ class S3Response(BaseResponse):
         elif "ownershipControls" in querystring:
             return self.get_bucket_ownership_controls()
 
-        return self.list_objects()
+        return self.call_action()
 
     def _set_action(
         self, action_resource_type: str, method: str, querystring: dict[str, Any]
@@ -985,30 +986,16 @@ class S3Response(BaseResponse):
         self.data["Action"] = "ListMultipartUploads"
         return self.serialized(ActionResult(result))
 
-    def list_objects(self) -> TYPE_RESPONSE:
+    def list_objects(self) -> ActionResult:
         bucket = self.backend.get_bucket(self.bucket_name)
-        querystring = self._get_querystring(self.request, self.uri)
-        prefix = querystring.get("prefix", [None])[0]
-        if prefix and isinstance(prefix, bytes):
-            prefix = prefix.decode("utf-8")
-        delimiter = self.querystring.get("delimiter", [None])[0]
-        max_keys = int(
-            self.querystring.get("max-keys", [settings.get_s3_default_max_keys()])[0]
-        )
-        marker = self.querystring.get("marker", [None])[0]
-        encoding_type = self.querystring.get("encoding-type", [None])[0]
+        prefix = self._get_param("Prefix")
+        delimiter = self._get_param("Delimiter")
+        encoding_type = self._get_param("EncodingType")
 
-        (
-            result_keys,
-            result_folders,
-            is_truncated,
-            next_marker,
-        ) = self.backend.list_objects(
+        result_keys, result_folders = self.backend.list_objects(
             bucket=bucket,
             prefix=prefix,
             delimiter=delimiter,
-            marker=marker,
-            max_keys=max_keys,
         )
 
         contents = [
@@ -1028,8 +1015,6 @@ class S3Response(BaseResponse):
 
         result: dict[str, Any] = {
             "Name": bucket.name,
-            "MaxKeys": max_keys,
-            "IsTruncated": is_truncated,
             "Contents": contents,
         }
         if prefix is not None:
@@ -1039,11 +1024,8 @@ class S3Response(BaseResponse):
             result["CommonPrefixes"] = [{"Prefix": folder} for folder in result_folders]
         if encoding_type:
             result["EncodingType"] = encoding_type
-        if next_marker:
-            result["NextMarker"] = next_marker
 
-        self.data["Action"] = "ListObjects"
-        return self.serialized(ActionResult(result))
+        return PaginatedResult(result)
 
     def list_objects_v2(self) -> TYPE_RESPONSE:
         bucket = self.backend.get_bucket(self.bucket_name)

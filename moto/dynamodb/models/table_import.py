@@ -93,12 +93,10 @@ class TableImport(Thread):
         )
 
         # Load data from S3
-        keys, _, _, _ = s3_backend.list_objects(
+        keys, _ = s3_backend.list_objects(
             bucket,
             prefix=self.s3_source.get("S3KeyPrefix"),
             delimiter=None,
-            marker=None,
-            max_keys=None,
         )
 
         from py_partiql_parser import JsonParser

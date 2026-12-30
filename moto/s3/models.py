@@ -2799,9 +2799,7 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         bucket: FakeBucket,
         prefix: str | None,
         delimiter: str | None,
-        marker: str | None,
-        max_keys: int | None,
-    ) -> tuple[set[FakeKey], set[str], bool, str | None]:
+    ) -> tuple[set[FakeKey], set[str]]:
         """
         The default value for the MaxKeys-argument is 100. This can be configured with an environment variable:
 
@@ -2837,19 +2835,7 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         key_results = sorted(key_results, key=lambda key: key.name)  # type: ignore
         folder_results = sorted(folder_results)  # type: ignore[assignment]
 
-        if marker:
-            limit = self._pagination_tokens.get(marker) or marker
-            key_results = self._get_results_from_token(key_results, limit)
-
-        if max_keys is not None:
-            key_results, is_truncated, next_marker = self._truncate_result(
-                key_results, max_keys
-            )
-        else:
-            is_truncated = False
-            next_marker = None
-
-        return key_results, folder_results, is_truncated, next_marker
+        return key_results, folder_results
 
     def list_objects_v2(
         self,
@@ -2867,9 +2853,7 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         """
         if isinstance(bucket, FakeTableStorageBucket):
             raise MethodNotAllowed()
-        result_keys, result_folders, _, _ = self.list_objects(
-            bucket, prefix, delimiter, marker=None, max_keys=None
-        )
+        result_keys, result_folders = self.list_objects(bucket, prefix, delimiter)
         # sort the combination of folders and keys into lexicographical order
         all_keys = result_keys + result_folders  # type: ignore
         all_keys.sort(key=self._get_name)
