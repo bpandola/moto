@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import warnings
 from functools import lru_cache
 
 from moto.core.config import default_user_config
@@ -81,7 +82,16 @@ def get_s3_default_key_buffer_size() -> int:
 
 
 def get_s3_default_max_keys() -> int:
-    return int(os.environ.get("MOTO_S3_DEFAULT_MAX_KEYS", 1000))
+    max_keys = os.environ.get("MOTO_S3_DEFAULT_MAX_KEYS")
+    if max_keys is None:
+        return 1000
+    warnings.warn(
+        "MOTO_S3_DEFAULT_MAX_KEYS is deprecated and will be removed in a future "
+        "release. Pass MaxKeys in the request instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return int(max_keys)
 
 
 def s3_allow_crossdomain_access() -> bool:
