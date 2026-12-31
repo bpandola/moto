@@ -469,9 +469,9 @@ class Paginator:
         if config.multi_result_mode == MultiResultMode.MERGED:
             entries: list[Any] = []
             for key in keys:
-                attr = config.result_key_attributes[key]
+                attrs = _as_list(config.result_key_attributes[key])
                 for item in jmespath.search(key, full_response) or []:
-                    entries.append(((item[attr],), key, item))
+                    entries.append((tuple(item[a] for a in attrs), key, item))
             entries.sort(key=lambda entry: entry[0])
             return entries
         primary = config.primary_result_key
@@ -500,6 +500,8 @@ class Paginator:
             values = [
                 v if v in (None, "") else self._codec.decode(v, params) for v in values
             ]
+        if config.multi_result_mode == MultiResultMode.MERGED and len(values) > 1:
+            return self._resolve_merged_start(entries, values)
         marker = tuple(_sortable(v) for v in values)
         keys = [entry[0] for entry in entries]
         if config.marker_match == MarkerMatch.EXACT:
@@ -515,6 +517,23 @@ class Paginator:
         if config.token_position == TokenPosition.EXCLUSIVE_START:
             return bisect.bisect_right(keys, marker)
         return bisect.bisect_left(keys, marker)
+
+    def _resolve_merged_start(self, entries: list[Any], values: list[Any]) -> int:
+        """Resolve a marker with a sort value and tie-breakers (S3 KeyMarker and
+        VersionIdMarker), where the tie-breakers don't have a sortable order."""
+        sort_values = [entry[0][0] for entry in entries]
+        first, *rest = values
+        if all(v in (None, "") for v in rest):
+            return bisect.bisect_right(sort_values, first or "")
+        start = bisect.bisect_left(sort_values, first or "")
+        for index in range(start, len(entries)):
+            if sort_values[index] != first:
+                break
+            attrs = self._config.token_attributes[1:]
+            if [_project(entries[index][2], attr) for attr in attrs] == rest:
+                return index + 1
+        # The marked item was deleted: continue with what is left of that key
+        return start
 
     def _write_results(
         self,
@@ -563,7 +582,10 @@ class Paginator:
                 index -= 1
             item = entries[index][2]
             if config.multi_result_mode == MultiResultMode.MERGED:
-                values = [entries[index][0][0]]
+                values = [
+                    entries[index][0][0],
+                    *(_project(item, attr) for attr in config.token_attributes[1:]),
+                ]
             else:
                 values = [_project(item, attr) for attr in config.token_attributes]
             if config.token_encoding == TokenEncoding.OPAQUE:
