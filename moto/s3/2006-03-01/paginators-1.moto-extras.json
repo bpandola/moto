@@ -15,6 +15,16 @@
           "argument_name": "continuation-token"
         }
       },
+      "ListObjectVersions": {
+        "limit_default": 1000,
+        "token_strategy": "marker",
+        "token_attributes": ["Key","VersionId"],
+        "token_encoding": "raw",
+        "multi_result_mode": "merged",
+        "echo_params": ["MaxKeys"],
+        "min_page_size": 0,
+        "result_key_attributes": {"Versions": ["Key", "_Position"], "DeleteMarkers": ["Key", "_Position"], "CommonPrefixes": "Prefix"}
+      },
       "ListObjects": {
         "limit_default": 1000,
         "min_page_size": 0,

@@ -34,7 +34,6 @@ from moto.core.utils import (
     iso_8601_datetime_without_milliseconds_s3,
     rfc_1123_datetime,
     unix_time,
-    unix_time_millis,
     utcnow,
 )
 from moto.moto_api._internal import mock_random as random
@@ -2085,39 +2084,28 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         self,
         bucket_name: str,
         delimiter: str | None = None,
-        key_marker: str | None = None,
-        max_keys: int | None = 1000,
         prefix: str = "",
-        version_id_marker: str | None = None,
-    ) -> tuple[
-        list[FakeKey], list[str], list[FakeDeleteMarker], str | None, str | None
-    ]:
+    ) -> tuple[list[FakeKey | FakeDeleteMarker], list[str]]:
         """
-        The default value for the MaxKeys-argument is 100. This can be configured with an environment variable:
-
-        MOTO_S3_DEFAULT_MAX_KEYS=5
+        Returns the versions and delete markers in a single list, sorted by name and
+        then newest first, and the sorted common prefixes.
         """
         bucket = self.get_bucket(bucket_name)
 
         common_prefixes: set[str] = set()
-        requested_versions: list[FakeKey] = []
-        delete_markers: list[FakeDeleteMarker] = []
-        next_key_marker: str | None = None
-        next_version_id_marker: str | None = None
+        requested_versions: list[FakeKey | FakeDeleteMarker] = []
         all_versions = list(
             itertools.chain(
                 *(
-                    copy.deepcopy(version_key)
+                    copy.deepcopy(version_key[::-1])
                     for key, version_key in bucket.keys.iterlists()
                 )
             )
         )
         # sort by name, revert last-modified-date
-        all_versions.sort(key=lambda r: (r.name, -unix_time_millis(r.last_modified)))
+        all_versions.sort(key=lambda r: r.name)
         last_name = None
 
-        skip_versions = True
-        last_item_added: None | FakeKey | FakeDeleteMarker = None
         for version in all_versions:
             name = version.name
             # guaranteed to be sorted - so the first key with this name will be the latest
@@ -2125,83 +2113,19 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
             if version.is_latest:
                 last_name = name
 
-            # Pagination
-            if skip_versions:
-                if key_marker is None:
-                    # If KeyMarker is not supplied, we do not skip anything
-                    skip_versions = False
-                elif not version_id_marker:
-                    # Only KeyMarker is supplied, and it will be set to the last item of the previous page
-                    # We skip all versions with ``name < key_marker``
-                    # Because our list is ordered, we keep everything where ``name >= key_marker`` (i.e.: the next page)
-                    skip_versions = version.name < key_marker
-                    continue
-                elif (
-                    version.name == key_marker
-                    and version.version_id == version_id_marker
-                ):
-                    # KeyMarker and VersionIdMarker are set to the last item of the previous page
-                    # Which means we should still skip the current version
-                    # But continue processing all subsequent versions
-                    skip_versions = False
-                    continue
-                else:
-                    continue
-
             # Filter for keys that start with prefix
             if not name.startswith(prefix):
                 continue
             # separate keys that contain the same string between the prefix and the first occurrence of the delimiter
-            is_common_prefix = False
             if delimiter and delimiter in name[len(prefix) :]:
                 end_of_delimiter = (
                     len(prefix) + name[len(prefix) :].index(delimiter) + len(delimiter)
                 )
-                prefix_including_delimiter = name[0:end_of_delimiter]
+                common_prefixes.add(name[0:end_of_delimiter])
+            else:
+                requested_versions.append(version)
 
-                # Skip already-processed common prefix.
-                if prefix_including_delimiter == key_marker:
-                    continue
-
-                common_prefixes.add(prefix_including_delimiter)
-                name = prefix_including_delimiter
-                is_common_prefix = True
-            elif last_item_added:
-                name = last_item_added.name
-
-            # Only return max_keys items.
-            if (
-                max_keys is not None
-                and len(requested_versions) + len(delete_markers) + len(common_prefixes)
-                >= max_keys
-            ):
-                next_key_marker = name
-                if is_common_prefix:
-                    # No NextToken when returning common prefixes
-                    next_version_id_marker = None
-                elif last_item_added is not None:
-                    # NextToken is set to the (version of the) latest item
-                    next_version_id_marker = last_item_added.version_id
-                else:
-                    # Should only happen when max_keys == 0, so when we do not have a last item
-                    next_version_id_marker = None
-                break
-
-            if not is_common_prefix:
-                last_item_added = version
-                # Differentiate between FakeKey and FakeDeleteMarkers
-                if not isinstance(version, FakeKey):
-                    delete_markers.append(version)
-                else:
-                    requested_versions.append(version)
-
-        return (
-            requested_versions,
-            sorted(common_prefixes),
-            delete_markers,
-            next_key_marker,
-            next_version_id_marker,
-        )
+        return requested_versions, sorted(common_prefixes)
 
     def get_bucket_policy(self, bucket_name: str) -> bytes | None:
         return self.get_bucket(bucket_name).policy

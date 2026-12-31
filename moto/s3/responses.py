@@ -431,6 +431,7 @@ class S3Response(BaseResponse):
             "CopyObject": "PutObject",
             "HeadObject": "GetObject",
             "ListBuckets": "ListAllMyBuckets",
+            "ListObjectVersions": "ListBucketVersions",
             "ListObjects": "ListBucket",
             "ListObjectsV2": "ListBucket",
         }
@@ -922,7 +923,7 @@ class S3Response(BaseResponse):
             else:
                 return self.list_bucket_inventory_configurations()
         elif "versions" in querystring:
-            return self.list_object_versions()
+            return self.call_action()
         elif "encryption" in querystring:
             return self.get_bucket_encryption()
         elif querystring.get("list-type", [None])[0] == "2":
@@ -1083,62 +1084,57 @@ class S3Response(BaseResponse):
 
         return PaginatedResult(result)
 
-    def list_object_versions(self) -> TYPE_RESPONSE:
-        delimiter = self.querystring.get("delimiter", [None])[0]
-        key_marker = self.querystring.get("key-marker", [None])[0]
-        max_keys = int(
-            self.querystring.get("max-keys", [settings.get_s3_default_max_keys()])[0]
-        )
-        querystring = self._get_querystring(self.request, self.uri)
-        prefix = querystring.get("prefix", [""])[0]
-        version_id_marker = self.querystring.get("version-id-marker", [None])[0]
+    def list_object_versions(self) -> ActionResult:
+        delimiter = self._get_param("Delimiter")
+        prefix = self._get_param("Prefix", "")
+        key_marker = self._get_param("KeyMarker")
+        version_id_marker = self._get_param("VersionIdMarker")
+        if version_id_marker is not None and key_marker is None:
+            raise InvalidArgumentError(
+                "A version-id marker cannot be specified without a key marker.",
+                "version-id-marker",
+                version_id_marker,
+            )
+        if version_id_marker == "":
+            raise InvalidArgumentError(
+                "A version-id marker cannot be empty.",
+                "version-id-marker",
+                version_id_marker,
+            )
 
         bucket = self.backend.get_bucket(self.bucket_name)
-        (
-            versions,
-            common_prefixes,
-            delete_markers,
-            next_key_marker,
-            next_version_id_marker,
-        ) = self.backend.list_object_versions(
+        versions, common_prefixes = self.backend.list_object_versions(
             self.bucket_name,
             delimiter=delimiter,
-            key_marker=key_marker,
-            max_keys=max_keys,
             prefix=prefix,
-            version_id_marker=version_id_marker,
         )
-        key_list = versions
-
-        is_truncated = next_key_marker is not None
 
         owner = {
             "ID": "75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a",
             "DisplayName": "webfile",
         }
-        version_list = [
-            {
-                "Key": key.name,
-                "VersionId": key.version_id if key.version_id is not None else "null",
-                "IsLatest": getattr(key, "is_latest", False),
-                "LastModified": key.last_modified_ISO8601,
-                "ETag": key.etag,
-                "Size": key.size,
-                "StorageClass": key.storage_class,
+        version_list: list[dict[str, Any]] = []
+        delete_marker_list: list[dict[str, Any]] = []
+        for position, version in enumerate(versions):
+            item: dict[str, Any] = {
+                "Key": version.name,
+                "VersionId": version.version_id,
+                "IsLatest": getattr(version, "is_latest", False),
+                "LastModified": version.last_modified,
                 "Owner": owner,
+                # Not part of the response. The paginator needs this to restore the
+                # order of the versions and delete markers across both lists.
+                "_Position": position,
             }
-            for key in key_list
-        ]
-        delete_marker_list = [
-            {
-                "Key": marker.name,
-                "VersionId": marker.version_id,
-                "IsLatest": getattr(marker, "is_latest", False),
-                "LastModified": marker.last_modified_ISO8601,
-                "Owner": owner,
-            }
-            for marker in delete_markers
-        ]
+            if isinstance(version, FakeDeleteMarker):
+                delete_marker_list.append(item)
+                continue
+            if version.version_id is None:
+                item["VersionId"] = "null"
+            item["ETag"] = version.etag
+            item["Size"] = version.size
+            item["StorageClass"] = version.storage_class
+            version_list.append(item)
 
         result: dict[str, Any] = {
             "Name": bucket.name,
@@ -1146,19 +1142,13 @@ class S3Response(BaseResponse):
             "Delimiter": delimiter,
             "KeyMarker": key_marker or "",
             "VersionIdMarker": version_id_marker or "",
-            "MaxKeys": max_keys,
-            "IsTruncated": is_truncated,
             "Versions": version_list,
             "DeleteMarkers": delete_marker_list,
         }
         if common_prefixes:
             result["CommonPrefixes"] = [{"Prefix": p} for p in common_prefixes]
-        if is_truncated:
-            result["NextKeyMarker"] = next_key_marker
-            result["NextVersionIdMarker"] = next_version_id_marker
 
-        self.data["Action"] = "ListObjectVersions"
-        return self.serialized(ActionResult(result))
+        return PaginatedResult(result)
 
     @staticmethod
     def _split_truncated_keys(truncated_keys: Any) -> Any:  # type: ignore[misc]

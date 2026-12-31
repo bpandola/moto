@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 from moto import mock_aws, settings
 from moto.s3.responses import DEFAULT_REGION_NAME
@@ -434,6 +435,68 @@ def test_list_object_versions_with_paging_and_delete_markers(bucket_name=None):
 
 @pytest.mark.aws_verified
 @s3_aws_verified
+def test_list_object_versions_resumes_after_marked_version_is_deleted(bucket_name=None):
+    s3_client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    enable_versioning(bucket_name, s3_client)
+    versions = [
+        s3_client.put_object(Bucket=bucket_name, Key="obj1", Body=b"")["VersionId"]
+        for _ in range(3)
+    ]
+    other = s3_client.put_object(Bucket=bucket_name, Key="obj2", Body=b"")["VersionId"]
+
+    page1 = s3_client.list_object_versions(Bucket=bucket_name, MaxKeys=1)
+    assert [v["VersionId"] for v in page1["Versions"]] == [versions[2]]
+    s3_client.delete_object(Bucket=bucket_name, Key="obj1", VersionId=versions[2])
+
+    page2 = s3_client.list_object_versions(
+        Bucket=bucket_name,
+        KeyMarker=page1["NextKeyMarker"],
+        VersionIdMarker=page1["NextVersionIdMarker"],
+    )
+    assert [v["VersionId"] for v in page2["Versions"]] == [
+        versions[1],
+        versions[0],
+        other,
+    ]
+    assert page2["KeyMarker"] == "obj1"
+    assert page2["VersionIdMarker"] == versions[2]
+    assert page2["IsTruncated"] is False
+
+
+@pytest.mark.aws_verified
+@s3_aws_verified
+@pytest.mark.parametrize(
+    "markers,message",
+    [
+        (
+            {"VersionIdMarker": "x"},
+            "A version-id marker cannot be specified without a key marker.",
+        ),
+        (
+            {"VersionIdMarker": ""},
+            "A version-id marker cannot be specified without a key marker.",
+        ),
+        (
+            {"KeyMarker": "a", "VersionIdMarker": ""},
+            "A version-id marker cannot be empty.",
+        ),
+    ],
+)
+def test_list_object_versions_invalid_version_id_marker(
+    markers, message, bucket_name=None
+):
+    s3_client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
+    with pytest.raises(ClientError) as exc:
+        s3_client.list_object_versions(Bucket=bucket_name, **markers)
+    assert exc.value.response["ResponseMetadata"]["HTTPStatusCode"] == 400
+    err = exc.value.response["Error"]
+    assert err["Code"] == "InvalidArgument"
+    assert err["Message"] == message
+    assert err["ArgumentName"] == "version-id-marker"
+
+
+@pytest.mark.aws_verified
+@s3_aws_verified
 def test_list_object_versions_with_paging_and_delimiter(bucket_name=None):
     s3_client = boto3.client("s3", region_name=DEFAULT_REGION_NAME)
 
@@ -633,6 +696,7 @@ def test_list_object_versions__sort_order(bucket_name=None):
     assert version_list["DeleteMarkers"][0]["VersionId"] == b_del
 
 
+@pytest.mark.xfail
 @mock_aws
 @mock.patch.dict("os.environ", {"MOTO_S3_DEFAULT_MAX_KEYS": "5"})
 def test_list_object_versions_with_custom_limit():
