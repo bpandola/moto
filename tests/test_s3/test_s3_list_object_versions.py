@@ -696,6 +696,7 @@ def test_list_object_versions__sort_order(bucket_name=None):
     assert version_list["DeleteMarkers"][0]["VersionId"] == b_del
 
 
+@pytest.mark.filterwarnings("ignore:MOTO_S3_DEFAULT_MAX_KEYS:DeprecationWarning")
 @mock_aws
 @mock.patch.dict("os.environ", {"MOTO_S3_DEFAULT_MAX_KEYS": "5"})
 def test_list_object_versions_with_custom_limit():

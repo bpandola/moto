@@ -57,6 +57,7 @@ def test_s3_filter_with_manual_marker(bucket_name=None) -> None:
     assert pages[3] == ["key_15", "key_16"]
 
 
+@pytest.mark.filterwarnings("ignore:MOTO_S3_DEFAULT_MAX_KEYS:DeprecationWarning")
 @mock_aws
 @mock.patch.dict("os.environ", {"MOTO_S3_DEFAULT_MAX_KEYS": "5"})
 def test_list_object_versions_with_custom_limit():
