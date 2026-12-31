@@ -938,7 +938,7 @@ class S3Response(BaseResponse):
         # Some clients depend on this fall-through behavior...
         # GetBucketRequestPayment, which isn't implemented in Moto,
         # routes through here and some clients only check for a 200.
-        return self.serialized(self.list_objects())
+        return 200, {}, ""
 
     def _set_action(
         self, action_resource_type: str, method: str, querystring: dict[str, Any]
