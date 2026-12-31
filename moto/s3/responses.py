@@ -932,8 +932,13 @@ class S3Response(BaseResponse):
             return self.get_bucket_replication()
         elif "ownershipControls" in querystring:
             return self.get_bucket_ownership_controls()
+        elif self._get_action() == "ListObjects":
+            return self.call_action()
 
-        return self.call_action()
+        # Some clients depend on this fall-through behavior...
+        # GetBucketRequestPayment, which isn't implemented in Moto,
+        # routes through here and some clients only check for a 200.
+        return self.serialized(self.list_objects())
 
     def _set_action(
         self, action_resource_type: str, method: str, querystring: dict[str, Any]
