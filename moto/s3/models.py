@@ -1788,11 +1788,13 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
 
     _-_-_-_
 
-    When listing objects, the default max-keys value is 1000, just as with AWS. Use the following environment variable to configure this this:
+    When listing objects or object versions, the default MaxKeys value is 1000, just as with AWS. Use the following environment variable to configure this:
 
     .. sourcecode:: bash
 
         MOTO_S3_DEFAULT_MAX_KEYS=256
+
+    This environment variable is deprecated, and will be removed in a future release. Pass `MaxKeys` in the request instead.
 
     _-_-_-_
 
@@ -2086,10 +2088,8 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         delimiter: str | None = None,
         prefix: str = "",
     ) -> tuple[list[FakeKey | FakeDeleteMarker], list[str]]:
-        """
-        Returns the versions and delete markers in a single list, sorted by name and
-        then newest first, and the sorted common prefixes.
-        """
+        # Returns the versions and delete markers in a single list, sorted by name and
+        # then newest first, and the sorted common prefixes.
         bucket = self.get_bucket(bucket_name)
 
         common_prefixes: set[str] = set()

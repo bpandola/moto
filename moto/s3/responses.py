@@ -988,6 +988,7 @@ class S3Response(BaseResponse):
         return self.serialized(ActionResult(result))
 
     def list_objects(self) -> ActionResult:
+        self.params.setdefault("MaxKeys", settings.get_s3_default_max_keys())
         bucket = self.backend.get_bucket(self.bucket_name)
         prefix = self._get_param("Prefix")
         delimiter = self._get_param("Delimiter")
@@ -1029,6 +1030,7 @@ class S3Response(BaseResponse):
         return PaginatedResult(result)
 
     def list_objects_v2(self) -> ActionResult:
+        self.params.setdefault("MaxKeys", settings.get_s3_default_max_keys())
         bucket = self.backend.get_bucket(self.bucket_name)
         continuation_token = self._get_param("ContinuationToken")
         prefix = self._get_param("Prefix")
@@ -1085,6 +1087,7 @@ class S3Response(BaseResponse):
         return PaginatedResult(result)
 
     def list_object_versions(self) -> ActionResult:
+        self.params.setdefault("MaxKeys", settings.get_s3_default_max_keys())
         delimiter = self._get_param("Delimiter")
         prefix = self._get_param("Prefix", "")
         key_marker = self._get_param("KeyMarker")
