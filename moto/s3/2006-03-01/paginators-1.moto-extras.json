@@ -23,7 +23,7 @@
         "multi_result_mode": "merged",
         "echo_params": ["MaxKeys"],
         "min_page_size": 0,
-        "result_key_attributes": {"Versions": ["Key", "_Position"], "DeleteMarkers": ["Key", "_Position"], "CommonPrefixes": "Prefix"}
+        "result_key_attributes": {"Versions": ["Key", "__index"], "DeleteMarkers": ["Key", "__index"], "CommonPrefixes": "Prefix"}
       },
       "ListObjects": {
         "limit_default": 1000,

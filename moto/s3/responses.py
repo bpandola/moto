@@ -1123,35 +1123,38 @@ class S3Response(BaseResponse):
         }
         version_list: list[dict[str, Any]] = []
         delete_marker_list: list[dict[str, Any]] = []
-        for position, version in enumerate(versions):
+        last_key_seen = ""
+        for idx, version in enumerate(versions):
+            is_latest = version.name != last_key_seen
+            if is_latest:
+                last_key_seen = version.name
             item: dict[str, Any] = {
                 "Key": version.name,
                 "VersionId": version.version_id,
-                "IsLatest": getattr(version, "is_latest", False),
+                "IsLatest": is_latest,
                 "LastModified": version.last_modified,
                 "Owner": owner,
-                # Not part of the response. The paginator needs this to restore the
-                # order of the versions and delete markers across both lists.
-                "_Position": position,
+                # The paginator needs a sort key to restore the ordering across both lists.
+                # This is an internal attribute and won't appear in the final response.
+                "__index": idx,
             }
             if isinstance(version, FakeDeleteMarker):
                 delete_marker_list.append(item)
                 continue
-            if version.version_id is None:
-                item["VersionId"] = "null"
+            # Version items have a few more details.
             item["ETag"] = version.etag
             item["Size"] = version.size
             item["StorageClass"] = version.storage_class
             version_list.append(item)
 
         result: dict[str, Any] = {
-            "Name": bucket.name,
-            "Prefix": prefix if prefix is not None else None,
-            "Delimiter": delimiter,
             "KeyMarker": key_marker or "",
             "VersionIdMarker": version_id_marker or "",
             "Versions": version_list,
             "DeleteMarkers": delete_marker_list,
+            "Name": bucket.name,
+            "Prefix": prefix if prefix is not None else None,
+            "Delimiter": delimiter,
         }
         if common_prefixes:
             result["CommonPrefixes"] = [{"Prefix": p} for p in common_prefixes]

@@ -2088,31 +2088,21 @@ class S3Backend(BaseBackend, CloudWatchMetricProvider, TaggableResourcesMixin):
         delimiter: str | None = None,
         prefix: str = "",
     ) -> tuple[list[FakeKey | FakeDeleteMarker], list[str]]:
-        # Returns the versions and delete markers in a single list, sorted by name and
-        # then newest first, and the sorted common prefixes.
         bucket = self.get_bucket(bucket_name)
+        # 1) Get the versions in descending order (newest first) for each key.
+        all_versions = list(
+            itertools.chain(
+                *(version_key[::-1] for _, version_key in bucket.keys.iterlists())
+            )
+        )
+        # 2) Now sort by key name.  Because Python sort is stable, any items
+        # with the same name retain the version order established in step 1.
+        all_versions.sort(key=lambda v: v.name)
 
         common_prefixes: set[str] = set()
         requested_versions: list[FakeKey | FakeDeleteMarker] = []
-        all_versions = list(
-            itertools.chain(
-                *(
-                    copy.deepcopy(version_key[::-1])
-                    for key, version_key in bucket.keys.iterlists()
-                )
-            )
-        )
-        # sort by name, revert last-modified-date
-        all_versions.sort(key=lambda r: r.name)
-        last_name = None
-
         for version in all_versions:
             name = version.name
-            # guaranteed to be sorted - so the first key with this name will be the latest
-            version.is_latest = name != last_name
-            if version.is_latest:
-                last_name = name
-
             # Filter for keys that start with prefix
             if not name.startswith(prefix):
                 continue
