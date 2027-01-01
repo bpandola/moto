@@ -6,8 +6,7 @@
         "input_token": "NextToken",
         "output_token": "NextToken",
         "limit_key": "MaxResults",
-        "result_key": "Revisions",
-        "unique_attribute": "revision_id"
+        "result_key": "Revisions"
       }
     }
   }
