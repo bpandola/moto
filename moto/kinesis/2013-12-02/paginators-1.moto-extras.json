@@ -2,15 +2,6 @@
   "version": 1.0,
   "merge": {
     "pagination": {
-      "DescribeStream": {
-        "default_page_size": 10000
-      },
-      "ListShards": {
-        "default_page_size": 10000
-      },
-      "ListStreamConsumers": {
-        "default_page_size": 10000
-      },
       "ListStreams": {
         "default_page_size": 10,
         "multi_result_mode": "parallel",
