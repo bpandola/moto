@@ -6,18 +6,13 @@
         "input_token": "NextToken",
         "output_token": "NextToken",
         "limit_key": "MaxResults",
-        "result_key": "SecretValues",
-        "unique_attribute": "ARN"
-      },
-      "ListSecrets": {
-        "unique_attribute": "ARN"
+        "result_key": "SecretValues"
       },
       "ListSecretVersionIds": {
         "input_token": "NextToken",
         "output_token": "NextToken",
         "limit_key": "MaxResults",
-        "result_key": "Versions",
-        "unique_attribute": "VersionId"
+        "result_key": "Versions"
       }
     }
   }

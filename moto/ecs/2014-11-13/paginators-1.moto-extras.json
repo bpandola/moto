@@ -3,7 +3,7 @@
   "merge": {
     "pagination": {
       "ListServices": {
-        "limit_default": 10
+        "default_page_size": 10
       }
     }
   }

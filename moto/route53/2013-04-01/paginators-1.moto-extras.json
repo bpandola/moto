@@ -7,7 +7,6 @@
         "limit_key": "MaxItems",
         "output_token": "NextToken",
         "result_key": "HostedZoneSummaries",
-        "unique_attribute": "HostedZoneId",
         "invalid_token_error": {"code": "InvalidPaginationToken", "message":  "invalid token"}
       },
       "ListHostedZones": {
@@ -17,7 +16,7 @@
     },
     "ListQueryLoggingConfigs": {
         "invalid_token_error": {"code":"InvalidPaginationToken","message": "Route 53 can't get the next page of query logging configurations because the specified value for NextToken is invalid."},
-        "limit_default": 100,
+        "default_page_size": 100,
         "token_attributes": ["hosted_zone_id"]
     },
       "ListResourceRecordSets": {

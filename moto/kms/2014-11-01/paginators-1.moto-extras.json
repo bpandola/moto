@@ -3,23 +3,21 @@
   "merge": {
     "pagination": {
       "ListAliases": {
-        "unique_attribute": "AliasName",
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
         },
-        "limit_default": 100,
+        "default_page_size": 100,
         "bound_params": [
           "KeyId"
         ]
       },
       "ListGrants": {
-        "unique_attribute": "GrantId",
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
         },
-        "limit_default": 100,
+        "default_page_size": 100,
         "bound_params": [
           "KeyId",
           "GrantId",
@@ -27,7 +25,7 @@
         ]
       },
       "ListKeyPolicies": {
-        "limit_default": 1000,
+        "default_page_size": 1000,
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
@@ -37,8 +35,7 @@
         ]
       },
       "ListKeyRotations": {
-        "limit_default": 1000,
-        "unique_attribute": "RotationDate",
+        "default_page_size": 1000,
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
@@ -48,16 +45,14 @@
         ]
       },
       "ListKeys": {
-        "unique_attribute": "KeyId",
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
         },
-        "limit_default": 100
+        "default_page_size": 100
       },
       "ListResourceTags": {
-        "limit_default": 50,
-        "unique_attribute": "TagKey",
+        "default_page_size": 50,
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
@@ -67,12 +62,11 @@
         ]
       },
       "ListRetirableGrants": {
-        "unique_attribute": "GrantId",
         "invalid_token_error": {
           "code": "InvalidMarkerException",
           "message": "The pagination token is invalid."
         },
-        "limit_default": 100,
+        "default_page_size": 100,
         "bound_params": [
           "RetiringPrincipal"
         ]

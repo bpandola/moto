@@ -106,9 +106,6 @@ CLIENT_KEYS_TO_IGNORE = {
     "non_aggregate_keys",
 }
 
-# Keys of the previous paginator that current configs still contain.
-LEGACY_KEYS = {"limit_default", "unique_attribute", "fail_on_invalid_token"}
-
 # The allowed values of the server-side keys that are a choice.
 KEY_CHOICES = {
     "marker_match": (MarkerMatch.EXACT, MarkerMatch.ORDERED),
@@ -169,8 +166,6 @@ class PaginationConfig:
         limit_key: str | None = None,
         more_results: str | None = None,
         default_page_size: int | None = None,
-        # Dupe of above for current configs
-        limit_default: int | None = None,
         max_page_size: int | None = None,
         min_page_size: int = 1,
         page_size_policy: str = PageSizePolicy.CLAMP,
@@ -183,14 +178,11 @@ class PaginationConfig:
         token_ttl: int | None = None,
         multi_result_mode: str = MultiResultMode.PRIMARY,
         result_key_attributes: Any | None = None,
-        # Dupe of above for current configs
-        unique_attribute: Any | None = None,
         count_keys: dict[str, str] | None = None,
         echo_params: list[str] | None = None,
         invalid_token_error: dict[str, str] | None = None,
         invalid_page_size_error: dict[str, str] | None = None,
         service_name: str | None = None,
-        fail_on_invalid_token: bool | None = None,
     ):
         self.operation_name = operation_name
         self.service_name = service_name
@@ -204,9 +196,7 @@ class PaginationConfig:
 
         self.max_page_size = max_page_size
         self.min_page_size = min_page_size
-        self.default_page_size = (
-            default_page_size or limit_default or max_page_size or 100
-        )
+        self.default_page_size = default_page_size or max_page_size or 100
         self.page_size_policy = page_size_policy
 
         derived = [t.derived_attribute for t in self.output_tokens]
@@ -224,9 +214,7 @@ class PaginationConfig:
         self.bound_params = bound_params or []
         self.token_ttl = token_ttl
         self.multi_result_mode = multi_result_mode
-        if isinstance(unique_attribute, str):
-            unique_attribute = [unique_attribute]
-        self.result_key_attributes = result_key_attributes or unique_attribute or {}
+        self.result_key_attributes = result_key_attributes or {}
         # Scalar result keys that hold per-page counts (e.g. DynamoDB Count).
         self.count_keys = count_keys or {}
         list_keys = [k for k in self.result_keys if k not in self.count_keys]
@@ -287,18 +275,12 @@ class PaginationConfig:
         error code are derived from it unless set explicitly.
         """
         config = pagination_model["pagination"][operation_name]
-        unknown = (
-            set(config or {})
-            - SERVER_KEYS
-            - CLIENT_KEYS
-            - LEGACY_KEYS
-            - CLIENT_KEYS_TO_IGNORE
-        )
+        unknown = set(config or {}) - SERVER_KEYS - CLIENT_KEYS - CLIENT_KEYS_TO_IGNORE
         if unknown:
             raise ValueError(
                 f"{operation_name}: unknown pagination keys: {sorted(unknown)}"
             )
-        valid_keys = SERVER_KEYS | CLIENT_KEYS | LEGACY_KEYS
+        valid_keys = SERVER_KEYS | CLIENT_KEYS
         kwargs = {}
         if operation_model is not None:
             kwargs.update(_derive_from_model(config, operation_model))

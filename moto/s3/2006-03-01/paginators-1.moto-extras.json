@@ -3,7 +3,7 @@
   "merge": {
     "pagination": {
       "ListBuckets": {
-        "limit_default": 10000,
+        "default_page_size": 10000,
         "token_strategy":"marker",
         "token_attributes": ["Name"],
         "token_encoding": "opaque",
@@ -16,7 +16,7 @@
         }
       },
       "ListObjectVersions": {
-        "limit_default": 1000,
+        "default_page_size": 1000,
         "token_strategy": "marker",
         "token_attributes": ["Key","VersionId"],
         "token_encoding": "raw",
@@ -26,14 +26,14 @@
         "result_key_attributes": {"Versions": ["Key", "__index"], "DeleteMarkers": ["Key", "__index"], "CommonPrefixes": "Prefix"}
       },
       "ListObjects": {
-        "limit_default": 1000,
+        "default_page_size": 1000,
         "min_page_size": 0,
         "multi_result_mode": "merged",
         "echo_params": ["MaxKeys"],
         "result_key_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"}
       },
       "ListObjectsV2": {
-        "limit_default": 1000,
+        "default_page_size": 1000,
         "min_page_size": 0,
         "token_strategy": "marker",
         "token_attributes": ["Key"],

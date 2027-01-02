@@ -3,24 +3,19 @@
   "merge": {
     "pagination": {
       "ListBootstrapActions": {
-        "limit_default": 50,
-        "unique_attribute": "name"
+        "default_page_size": 50
       },
       "ListClusters": {
-        "limit_default": 50,
-        "unique_attribute": "id"
+        "default_page_size": 50
       },
       "ListInstanceGroups": {
-        "limit_default": 50,
-        "unique_attribute": "id"
+        "default_page_size": 50
       },
       "ListInstances": {
-        "limit_default": 50,
-        "unique_attribute": "id"
+        "default_page_size": 50
       },
       "ListSteps": {
-        "limit_default": 50,
-        "unique_attribute": "id"
+        "default_page_size": 50
       }
     }
   }
