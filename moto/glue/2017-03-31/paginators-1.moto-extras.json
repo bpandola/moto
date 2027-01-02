@@ -29,10 +29,6 @@
           "Ids",
           "Sessions"
         ],
-        "result_key_attributes": [
-          "Ids",
-          "Sessions"
-        ],
         "multi_result_mode": "parallel"
       },
       "ListWorkflows": {

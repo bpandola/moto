@@ -25,13 +25,13 @@
         "multi_result_mode": "merged",
         "echo_params": ["MaxKeys"],
         "min_page_size": 0,
-        "result_key_attributes": {"Versions": ["Key", "__index"], "DeleteMarkers": ["Key", "__index"], "CommonPrefixes": "Prefix"}
+        "merged_sort_attributes": {"Versions": ["Key", "__index"], "DeleteMarkers": ["Key", "__index"], "CommonPrefixes": "Prefix"}
       },
       "ListObjects": {
         "min_page_size": 0,
         "multi_result_mode": "merged",
         "echo_params": ["MaxKeys"],
-        "result_key_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"}
+        "merged_sort_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"}
       },
       "ListObjectsV2": {
         "min_page_size": 0,
@@ -41,7 +41,7 @@
         "multi_result_mode": "merged",
         "echo_params": ["MaxKeys", "ContinuationToken"],
         "count_keys": {"KeyCount": "[Contents, CommonPrefixes][]"},
-        "result_key_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"},
+        "merged_sort_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"},
         "invalid_token_error": {
           "code": "InvalidArgument",
           "message": "The continuation token provided is incorrect"

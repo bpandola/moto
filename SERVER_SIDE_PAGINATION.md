@@ -141,7 +141,7 @@ derived automatically, which the "Default / derivation" column describes.
 | `bound_params` | list[str] | Every request member except tokens and limit (suggested) | Filter parameters that must stay the same across pages. Opaque tokens include a fingerprint of them, so a token replayed with different filters is rejected. |
 | `token_ttl` | int seconds | none | Expiry time for opaque tokens. Some services model `ExpiredNextTokenException`. |
 | `multi_result_mode` | `"primary"` \| `"parallel"` \| `"merged"` | `"primary"` | How to handle several `result_key`s. **primary**: page only the first and copy the others through. **parallel**: slice every list with the same window. **merged**: sort all lists together and share one page-size budget (S3 `Contents` + `CommonPrefixes` against `MaxKeys`). |
-| `result_key_attributes` | map result_key → attribute | none | The sort and marker attribute for each list in `merged` mode, e.g. `{"Contents": "Key", "CommonPrefixes": "Prefix"}`. |
+| `merged_sort_attributes` | map result_key → attribute | none | The attributes that the combined list is sorted by in `merged` mode, for each `result_key`. The first one is also the value of the marker token, and a list of attributes adds tie-breakers. Not allowed in the other modes. E.g. `{"Contents": "Key", "CommonPrefixes": "Prefix"}`. |
 | `count_keys` | map result_key → list result_key | none | Scalar result keys calculated per page from a list's length (DynamoDB `Count`/`ScannedCount` → `Items`). The client adds these up across pages. |
 | `echo_params` | list[str] | none | Request parameters copied into the response (S3 echoes `Marker`, `MaxKeys` and `Prefix`). The `limit_key` is always returned, with the page size that was used after defaults and clamping. |
 | `invalid_token_error` | `{code, message}` | The first error shape on the operation whose name contains "Token" or "Paginat", such as `InvalidNextTokenException` (248 operations), `InvalidNextToken` (50) or `InvalidPaginationTokenException` (36). Otherwise `InvalidNextTokenException`. | The error returned for a malformed, tampered, expired or mismatched token. |
@@ -182,12 +182,12 @@ operation's request or response, or are derived from its model.
     "pagination": {
       "ListObjects": {
         "multi_result_mode": "merged",
-        "result_key_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"},
+        "merged_sort_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"},
         "echo_params": ["Marker", "MaxKeys", "Prefix", "Delimiter"]
       },
       "ListObjectsV2": {
         "multi_result_mode": "merged",
-        "result_key_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"},
+        "merged_sort_attributes": {"Contents": "Key", "CommonPrefixes": "Prefix"},
         "bound_params": ["Bucket", "Prefix", "Delimiter"]
       },
       "ListParts": {

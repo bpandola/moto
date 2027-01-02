@@ -144,7 +144,7 @@ def test_s3_list_objects_merged_marker() -> None:
     full = {"Contents": contents, "CommonPrefixes": prefixes, "Name": "b"}
     server_config = {
         "multi_result_mode": "merged",
-        "result_key_attributes": {
+        "merged_sort_attributes": {
             "Contents": "Key",
             "CommonPrefixes": "Prefix",
         },
@@ -164,7 +164,7 @@ def test_s3_list_objects_v2_opaque_merged() -> None:
     full = {"Contents": contents, "CommonPrefixes": prefixes}
     server_config = {
         "multi_result_mode": "merged",
-        "result_key_attributes": {
+        "merged_sort_attributes": {
             "Contents": "Key",
             "CommonPrefixes": "Prefix",
         },
@@ -403,7 +403,8 @@ def test_token_encoding_invalid_config() -> None:
         ({"multi_result_mode": "zip"}, "invalid multi_result_mode"),
         ({"page_size_policy": "reject"}, "invalid page_size_policy"),
         ({"token_attributes": ["Arn", "Id"], "token_strategy": "marker"}, "one to one"),
-        ({"multi_result_mode": "merged"}, "result_key_attributes"),
+        ({"multi_result_mode": "merged"}, "merged mode needs merged_sort_attributes"),
+        ({"merged_sort_attributes": {"Items": "Arn"}}, "only apply to merged mode"),
         ({"invalid_token_error": "InvalidMarkerException"}, "code and a message"),
         ({"bound_params": ["SinkId"]}, "bound_params not in the request"),
         ({"echo_params": ["Marker"]}, "echo_params not in the request"),

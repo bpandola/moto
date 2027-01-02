@@ -4,11 +4,7 @@
     "pagination": {
       "ListStreams": {
         "default_page_size": 10,
-        "multi_result_mode": "parallel",
-        "result_key_attributes": [
-          "StreamNames",
-          "StreamSummaries"
-        ]
+        "multi_result_mode": "parallel"
       }
     }
   }

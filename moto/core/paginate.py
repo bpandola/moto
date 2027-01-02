@@ -12,12 +12,20 @@ operation usually needs little or no extra config.
 
 Example::
 
-    config = ServerPaginationConfig.from_botocore(
-        'ListObjects', s3_paginators['ListObjects'],
-        server_config={'result_key_attributes': {
-            'Contents': 'Key', 'CommonPrefixes': 'Prefix'}},
-    )
-    page = ServerPaginator(config).paginate(full_response, request_params)
+    pagination_model = {
+        "pagination": {
+            "ListObjects": {
+                **s3_paginators["ListObjects"],
+                "multi_result_mode": "merged",
+                "merged_sort_attributes": {
+                    "Contents": "Key",
+                    "CommonPrefixes": "Prefix",
+                },
+            }
+        }
+    }
+    config = PaginationConfig.from_botocore("ListObjects", pagination_model)
+    page = Paginator(config).paginate(full_result, request_params)
 """
 
 from __future__ import annotations
@@ -88,7 +96,7 @@ SERVER_KEYS = {
     "bound_params",
     "token_ttl",
     "multi_result_mode",
-    "result_key_attributes",
+    "merged_sort_attributes",
     "count_keys",
     "echo_params",
     "invalid_token_error",
@@ -204,7 +212,7 @@ class PaginationConfig:
         bound_params: list[str] | None = None,
         token_ttl: int | None = None,
         multi_result_mode: str = MultiResultMode.PRIMARY,
-        result_key_attributes: Any | None = None,
+        merged_sort_attributes: Any | None = None,
         count_keys: dict[str, str] | None = None,
         echo_params: list[str] | None = None,
         invalid_token_error: dict[str, str] | None = None,
@@ -244,7 +252,7 @@ class PaginationConfig:
         self.bound_params = bound_params or []
         self.token_ttl = token_ttl
         self.multi_result_mode = multi_result_mode
-        self.result_key_attributes = result_key_attributes or {}
+        self.merged_sort_attributes = merged_sort_attributes or {}
         # Scalar result keys that hold per-page counts (e.g. DynamoDB Count).
         self.count_keys = count_keys or {}
         list_keys = [k for k in self.result_keys if k not in self.count_keys]
@@ -282,10 +290,12 @@ class PaginationConfig:
             # The client reads these tokens straight from the last item.
             raise error("computed output tokens can't be opaque")
         if self.multi_result_mode == "merged" and not (
-            isinstance(self.result_key_attributes, dict)
-            and set(self.result_keys) <= set(self.result_key_attributes)
+            isinstance(self.merged_sort_attributes, dict)
+            and set(self.result_keys) <= set(self.merged_sort_attributes)
         ):
-            raise error("merged mode needs result_key_attributes for every result_key")
+            raise error("merged mode needs merged_sort_attributes for every result_key")
+        if self.multi_result_mode != "merged" and self.merged_sort_attributes:
+            raise error("merged_sort_attributes only apply to merged mode")
         for key in ("invalid_token_error", "invalid_page_size_error"):
             value = getattr(self, key)
             if not isinstance(value, dict) or not set(value).issuperset(
@@ -483,7 +493,7 @@ class Paginator:
         """Flatten the result lists into entries.
 
         In ``merged`` mode all result lists share one window, ordered by their
-        ``result_key_attributes`` (S3 ListObjects counts Contents and
+        ``merged_sort_attributes`` (S3 ListObjects counts Contents and
         CommonPrefixes together against MaxKeys).  Otherwise only the primary
         result key is paginated.
         """
@@ -492,7 +502,7 @@ class Paginator:
         if config.multi_result_mode == MultiResultMode.MERGED:
             entries: list[Entry] = []
             for key in keys:
-                attrs = _as_list(config.result_key_attributes[key])
+                attrs = _as_list(config.merged_sort_attributes[key])
                 for item in jmespath.search(key, full_response) or []:
                     entries.append(Entry(tuple(item[a] for a in attrs), key, item))
             entries.sort(key=lambda entry: entry.sort_key)
