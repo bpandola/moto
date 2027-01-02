@@ -30,6 +30,7 @@ import hmac
 import json
 import re
 import time
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
@@ -133,6 +134,21 @@ class PaginationError(ServiceException):
     pass
 
 
+@dataclass(slots=True)
+class Entry:
+    """One result item and its position in the pagination order."""
+
+    # Empty for offset tokens, where only the index in the list matters.
+    sort_key: tuple[Any, ...]
+    result_key: str
+    item: Any
+
+    @property
+    def sort_value(self) -> Any:
+        """The sort key without its tie-breakers."""
+        return self.sort_key[0]
+
+
 class OutputTokenSpec:
     """How to emit one output token, parsed from its JMESPath expression.
 
@@ -218,8 +234,10 @@ class PaginationConfig:
         # Scalar result keys that hold per-page counts (e.g. DynamoDB Count).
         self.count_keys = count_keys or {}
         list_keys = [k for k in self.result_keys if k not in self.count_keys]
+        if not list_keys:
+            raise ValueError(f"{operation_name}: no result_key to paginate")
         # The only list that is paginated in "primary" mode.
-        self.primary_result_key = list_keys[0] if list_keys else None
+        self.primary_result_key: str = list_keys[0]
         self.echo_params = echo_params or []
         self.invalid_token_error = invalid_token_error or {
             "code": "InvalidNextTokenException",
@@ -438,8 +456,8 @@ class Paginator:
             return config.max_page_size  # type: ignore[return-value]
         return value
 
-    def _collect_entries(self, full_response: dict[str, Any]) -> list[Any]:
-        """Flatten the result lists into ``(sort_key, result_key, item)``.
+    def _collect_entries(self, full_response: dict[str, Any]) -> list[Entry]:
+        """Flatten the result lists into entries.
 
         In ``merged`` mode all result lists share one window, ordered by their
         ``result_key_attributes`` (S3 ListObjects counts Contents and
@@ -449,26 +467,26 @@ class Paginator:
         config = self._config
         keys = config.result_keys
         if config.multi_result_mode == MultiResultMode.MERGED:
-            entries: list[Any] = []
+            entries: list[Entry] = []
             for key in keys:
                 attrs = _as_list(config.result_key_attributes[key])
                 for item in jmespath.search(key, full_response) or []:
-                    entries.append((tuple(item[a] for a in attrs), key, item))
-            entries.sort(key=lambda entry: entry[0])
+                    entries.append(Entry(tuple(item[a] for a in attrs), key, item))
+            entries.sort(key=lambda entry: entry.sort_key)
             return entries
         primary = config.primary_result_key
         items = jmespath.search(primary, full_response) or []
         # The backend is responsible for the order of the items.
-        return [(self._marker_key(item), primary, item) for item in items]
+        return [Entry(self._marker_key(item), primary, item) for item in items]
 
-    def _marker_key(self, item: Any) -> tuple[Any, ...] | None:
+    def _marker_key(self, item: Any) -> tuple[Any, ...]:
         if self._config.token_strategy != TokenStrategy.MARKER:
-            return None
+            return ()
         return tuple(
             _sortable(_project(item, attr)) for attr in self._config.token_attributes
         )
 
-    def _resolve_start(self, entries: list[Any], params: dict[str, Any]) -> int:
+    def _resolve_start(self, entries: list[Entry], params: dict[str, Any]) -> int:
         config = self._config
         values: list[Any] = [params.get(name) for name in config.input_tokens]
         if all(v in (None, "") for v in values):
@@ -485,10 +503,9 @@ class Paginator:
         if config.multi_result_mode == MultiResultMode.MERGED and len(values) > 1:
             return self._resolve_merged_start(entries, values)
         marker = tuple(_sortable(v) for v in values)
-        keys = [entry[0] for entry in entries]
         if config.marker_match == MarkerMatch.EXACT:
             try:
-                index = keys.index(marker)
+                index = [entry.sort_key for entry in entries].index(marker)
             except ValueError:
                 raise self._codec.invalid_token()
             return (
@@ -497,22 +514,22 @@ class Paginator:
                 else index
             )
         if config.token_position == TokenPosition.EXCLUSIVE_START:
-            return bisect.bisect_right(keys, marker)
-        return bisect.bisect_left(keys, marker)
+            return bisect.bisect_right(entries, marker, key=lambda e: e.sort_key)
+        return bisect.bisect_left(entries, marker, key=lambda e: e.sort_key)
 
-    def _resolve_merged_start(self, entries: list[Any], values: list[Any]) -> int:
+    def _resolve_merged_start(self, entries: list[Entry], values: list[Any]) -> int:
         """Resolve a marker with a sort value and tie-breakers (S3 KeyMarker and
         VersionIdMarker), where the tie-breakers don't have a sortable order."""
-        sort_values = [entry[0][0] for entry in entries]
         first, *rest = values
         if all(v in (None, "") for v in rest):
-            return bisect.bisect_right(sort_values, first or "")
-        start = bisect.bisect_left(sort_values, first or "")
+            return bisect.bisect_right(entries, first or "", key=lambda e: e.sort_value)
+        start = bisect.bisect_left(entries, first or "", key=lambda e: e.sort_value)
         for index in range(start, len(entries)):
-            if sort_values[index] != first:
+            entry = entries[index]
+            if entry.sort_value != first:
                 break
             attrs = self._config.token_attributes[1:]
-            if [_project(entries[index][2], attr) for attr in attrs] == rest:
+            if [_project(entry.item, attr) for attr in attrs] == rest:
                 return index + 1
         # The marked item was deleted: continue with what is left of that key
         return start
@@ -521,7 +538,7 @@ class Paginator:
         self,
         page: dict[str, Any],
         full_response: dict[str, Any],
-        window: list[Any],
+        window: list[Entry],
         start: int,
         page_size: int,
     ) -> None:
@@ -538,7 +555,7 @@ class Paginator:
             ):
                 value = jmespath.search(key, full_response) or []
             else:
-                value = [item for _, k, item in window if k == key]
+                value = [entry.item for entry in window if entry.result_key == key]
             if not value and jmespath.search(key, full_response) is None:
                 continue
             set_value_from_jmespath(page, key, value)
@@ -550,7 +567,7 @@ class Paginator:
     def _write_tokens(
         self,
         page: dict[str, Any],
-        entries: list[Any],
+        entries: list[Entry],
         start: int,
         page_len: int,
         params: dict[str, Any],
@@ -562,14 +579,19 @@ class Paginator:
             index = start + page_len
             if config.token_position == TokenPosition.EXCLUSIVE_START:
                 index -= 1
-            item = entries[index][2]
+            entry = entries[index]
             if config.multi_result_mode == MultiResultMode.MERGED:
                 values = [
-                    entries[index][0][0],
-                    *(_project(item, attr) for attr in config.token_attributes[1:]),
+                    entry.sort_value,
+                    *(
+                        _project(entry.item, attr)
+                        for attr in config.token_attributes[1:]
+                    ),
                 ]
             else:
-                values = [_project(item, attr) for attr in config.token_attributes]
+                values = [
+                    _project(entry.item, attr) for attr in config.token_attributes
+                ]
             if config.token_encoding == TokenEncoding.OPAQUE:
                 values = [
                     None if v is None else self._codec.encode(v, params) for v in values
