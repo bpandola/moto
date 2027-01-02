@@ -1,22 +1,8 @@
 {
   "version": 1.0,
   "merge": {
-    "pagination": {
-      "ListBootstrapActions": {
-        "default_page_size": 50
-      },
-      "ListClusters": {
-        "default_page_size": 50
-      },
-      "ListInstanceGroups": {
-        "default_page_size": 50
-      },
-      "ListInstances": {
-        "default_page_size": 50
-      },
-      "ListSteps": {
-        "default_page_size": 50
-      }
+    "defaults": {
+      "default_page_size": 50
     }
   }
 }

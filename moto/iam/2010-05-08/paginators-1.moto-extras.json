@@ -1,72 +1,11 @@
 {
   "version": 1.0,
   "merge": {
+    "defaults": {
+      "default_page_size": 100
+    },
     "pagination": {
-      "GetGroup": {
-        "default_page_size": 100
-      },
-      "ListAccessKeys": {
-        "default_page_size": 100
-      },
-      "ListAttachedGroupPolicies": {
-        "default_page_size": 100
-      },
-      "ListAttachedRolePolicies": {
-        "default_page_size": 100
-      },
-      "ListAttachedUserPolicies": {
-        "default_page_size": 100
-      },
-      "ListGroups": {
-        "default_page_size": 100
-      },
-      "ListGroupsForUser": {
-        "default_page_size": 100
-      },
-      "ListInstanceProfiles": {
-        "default_page_size": 100
-      },
-      "ListInstanceProfilesForRole": {
-        "default_page_size": 100
-      },
-      "ListMFADevices": {
-        "default_page_size": 100
-      },
-      "ListOpenIDConnectProviderTags": {
-        "default_page_size": 100
-      },
-      "ListPolicies": {
-        "default_page_size": 100
-      },
-      "ListPolicyTags": {
-        "default_page_size": 100
-      },
-      "ListPolicyVersions": {
-        "default_page_size": 100
-      },
-      "ListRoleTags": {
-        "default_page_size": 100
-      },
-      "ListRoles": {
-        "default_page_size": 100
-      },
-      "ListServerCertificates": {
-        "default_page_size": 100
-      },
-      "ListSigningCertificates": {
-        "default_page_size": 100
-      },
-      "ListSSHPublicKeys": {
-        "default_page_size": 100
-      },
-      "ListUserTags": {
-        "default_page_size": 100
-      },
-      "ListUsers": {
-        "default_page_size": 100
-      },
       "ListVirtualMFADevices": {
-        "default_page_size": 100,
         "invalid_token_error": {
           "code": "InvalidToken",
           "message": "Invalid Token: Invalid token"

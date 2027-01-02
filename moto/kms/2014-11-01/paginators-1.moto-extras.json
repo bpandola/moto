@@ -1,23 +1,20 @@
 {
   "version": 1.0,
   "merge": {
+    "defaults": {
+      "default_page_size": 100,
+      "invalid_token_error": {
+        "code": "InvalidMarkerException",
+        "message": "The pagination token is invalid."
+      }
+    },
     "pagination": {
       "ListAliases": {
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
-        "default_page_size": 100,
         "bound_params": [
           "KeyId"
         ]
       },
       "ListGrants": {
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
-        "default_page_size": 100,
         "bound_params": [
           "KeyId",
           "GrantId",
@@ -26,47 +23,23 @@
       },
       "ListKeyPolicies": {
         "default_page_size": 1000,
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
         "bound_params": [
           "KeyId"
         ]
       },
       "ListKeyRotations": {
         "default_page_size": 1000,
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
         "bound_params": [
           "KeyId"
         ]
       },
-      "ListKeys": {
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
-        "default_page_size": 100
-      },
       "ListResourceTags": {
         "default_page_size": 50,
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
         "bound_params": [
           "KeyId"
         ]
       },
       "ListRetirableGrants": {
-        "invalid_token_error": {
-          "code": "InvalidMarkerException",
-          "message": "The pagination token is invalid."
-        },
-        "default_page_size": 100,
         "bound_params": [
           "RetiringPrincipal"
         ]

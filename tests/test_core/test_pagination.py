@@ -424,6 +424,50 @@ def test_invalid_config_is_rejected(
         )
 
 
+def config_with_defaults(
+    defaults: dict[str, Any], server_config: dict[str, Any] | None = None
+) -> PaginationConfig:
+    operation = "ListSecrets"
+    client_config = get_client_pagination_model("secretsmanager", operation)
+    return PaginationConfig.from_botocore(
+        operation,
+        {
+            "defaults": defaults,
+            "pagination": {operation: client_config | (server_config or {})},
+        },
+        SESSION.get_service_model("secretsmanager").operation_model(operation),
+    )
+
+
+def test_service_defaults() -> None:
+    error = {"code": "InvalidMarker", "message": "Bad marker"}
+    # Without defaults, both values are derived from the service model
+    config = config_with_defaults({})
+    assert config.default_page_size == 100
+    assert config.invalid_token_error["code"] == "InvalidNextTokenException"
+
+    defaults = {"default_page_size": 20, "invalid_token_error": error}
+    config = config_with_defaults(defaults)
+    assert config.default_page_size == 20
+    assert config.invalid_token_error == error
+
+    config = config_with_defaults(defaults, {"default_page_size": 50})
+    assert config.default_page_size == 50
+    assert config.invalid_token_error == error
+
+
+def test_service_default_page_size_is_capped_at_operation_maximum() -> None:
+    config = config_with_defaults({"default_page_size": 1000})
+    assert config.max_page_size == 100
+    assert config.default_page_size == 100
+
+
+@pytest.mark.parametrize("key", ["max_page_size", "token_attributes", "unknown"])
+def test_operation_specific_keys_are_rejected_as_service_defaults(key: str) -> None:
+    with pytest.raises(ValueError, match="not allowed as service defaults"):
+        config_with_defaults({key: 1})
+
+
 MOTO_ROOT = Path(moto.__file__).parent
 EXTRAS = sorted(MOTO_ROOT.glob("*/*/paginators-1.moto-extras.json"))
 

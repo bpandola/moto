@@ -1,19 +1,17 @@
 {
   "version": 1.0,
   "merge": {
+    "defaults": {
+      "default_page_size": 50
+    },
     "pagination": {
       "DescribeAutoScalingGroups": {
-        "default_page_size": 50,
         "token_strategy": "marker",
         "token_attributes": ["name"]
       },
       "DescribeLaunchConfigurations": {
-        "default_page_size": 50,
         "token_strategy": "marker",
         "token_attributes": ["name"]
-      },
-      "DescribeTags": {
-        "default_page_size": 50
       }
     }
   }

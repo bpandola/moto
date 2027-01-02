@@ -147,6 +147,32 @@ derived automatically, which the "Default / derivation" column describes.
 | `invalid_token_error` | `{code, message}` | The first error shape on the operation whose name contains "Token" or "Paginat", such as `InvalidNextTokenException` (248 operations), `InvalidNextToken` (50) or `InvalidPaginationTokenException` (36). Otherwise `InvalidNextTokenException`. | The error returned for a malformed, tampered, expired or mismatched token. |
 | `invalid_page_size_error` | `{code, message}` | `ValidationException` | The error returned when `page_size_policy` is `"error"`. |
 
+### Service defaults
+
+Keys that are the same for a whole service can be set once, in a `defaults` object
+next to `pagination`:
+
+```json
+{
+  "version": 1.0,
+  "merge": {
+    "defaults": {"default_page_size": 100},
+    "pagination": {
+      "ListKeyPolicies": {"default_page_size": 1000}
+    }
+  }
+}
+```
+
+A value is taken from the operation's entry, else the service defaults, else the service
+model, else the built-in default. An operation's value replaces the service default
+completely, so an `invalid_token_error` isn't merged key by key. The default page size
+never exceeds the operation's `max_page_size`.
+
+Only `default_page_size`, `page_size_policy`, `token_ttl`, `invalid_token_error` and
+`invalid_page_size_error` can be service defaults. The other keys describe a single
+operation's request or response, or are derived from its model.
+
 ### Example server config file
 
 ```json

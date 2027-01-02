@@ -95,6 +95,17 @@ SERVER_KEYS = {
     "invalid_page_size_error",
 }
 
+# Server-side keys that a service can set once, for all of its operations, in the
+# "defaults" of its moto-extras file.  The other keys describe the request or the
+# response of a single operation, or are derived from its model.
+SERVICE_DEFAULT_KEYS = {
+    "default_page_size",
+    "page_size_policy",
+    "token_ttl",
+    "invalid_token_error",
+    "invalid_page_size_error",
+}
+
 # Keys of the botocore paginator configs.
 CLIENT_KEYS = {
     "input_token",
@@ -120,12 +131,6 @@ KEY_CHOICES = {
     "token_position": (TokenPosition.EXCLUSIVE_START, TokenPosition.INCLUSIVE_START),
     "token_strategy": (TokenStrategy.MARKER, TokenStrategy.OFFSET),
 }
-
-_SIMPLE_PATH = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$")
-# e.g. "Contents[-1].Key" or "StreamDescription.Shards[-1].ShardId"
-_LAST_ITEM_PATH = re.compile(
-    r"^(?P<list>[A-Za-z_][\w.]*)\[-1\]\.(?P<attr>[A-Za-z_][\w]*)$"
-)
 
 
 class PaginationError(ServiceException):
@@ -158,17 +163,23 @@ class OutputTokenSpec:
     expression names one, which also tells us the token is a marker.
     """
 
+    _SIMPLE_PATH = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$")
+    # e.g. "Contents[-1].Key" or "StreamDescription.Shards[-1].ShardId"
+    _LAST_ITEM_PATH = re.compile(
+        r"^(?P<list>[A-Za-z_][\w.]*)\[-1\]\.(?P<attr>[A-Za-z_][\w]*)$"
+    )
+
     def __init__(self, expression: str):
         self.expression = expression
         self.write_path: str | None = None
         self.derived_attribute: str | None = None
         for part in (p.strip() for p in expression.split("||")):
-            last_item = _LAST_ITEM_PATH.match(part)
+            last_item = self._LAST_ITEM_PATH.match(part)
             if last_item:
                 self.derived_attribute = last_item.group("attr")
-            elif _SIMPLE_PATH.match(part) and self.write_path is None:
+            elif self._SIMPLE_PATH.match(part) and self.write_path is None:
                 self.write_path = part
-            elif not _SIMPLE_PATH.match(part):
+            elif not self._SIMPLE_PATH.match(part):
                 raise ValueError(f"Unsupported output_token expression: {expression}")
 
 
@@ -213,6 +224,9 @@ class PaginationConfig:
         self.max_page_size = max_page_size
         self.min_page_size = min_page_size
         self.default_page_size = default_page_size or max_page_size or 100
+        if max_page_size:
+            # A service default can be more than this operation allows
+            self.default_page_size = min(self.default_page_size, max_page_size)
         self.page_size_policy = page_size_policy
 
         derived = [t.derived_attribute for t in self.output_tokens]
@@ -288,9 +302,10 @@ class PaginationConfig:
     ) -> PaginationConfig:
         """Build a config from a paginators-1.json entry.
 
-        ``server_config`` holds any server-only keys.  When an
+        The entry can also hold server-only keys.  Any that it leaves out come
+        from the service's ``defaults``, if set there.  When an
         ``OperationModel`` is given, page size bounds and the invalid token
-        error code are derived from it unless set explicitly.
+        error code are derived from it unless set explicitly in either place.
         """
         config = pagination_model["pagination"][operation_name]
         unknown = set(config or {}) - SERVER_KEYS - CLIENT_KEYS - CLIENT_KEYS_TO_IGNORE
@@ -298,10 +313,18 @@ class PaginationConfig:
             raise ValueError(
                 f"{operation_name}: unknown pagination keys: {sorted(unknown)}"
             )
+        defaults = pagination_model.get("defaults") or {}
+        not_allowed = set(defaults) - SERVICE_DEFAULT_KEYS
+        if not_allowed:
+            raise ValueError(
+                f"{operation_name}: not allowed as service defaults: "
+                f"{sorted(not_allowed)}"
+            )
         valid_keys = SERVER_KEYS | CLIENT_KEYS
         kwargs = {}
         if operation_model is not None:
             kwargs.update(_derive_from_model(config, operation_model))
+        kwargs.update(defaults)
         kwargs.update({k: v for k, v in config.items() if k in valid_keys})
         if operation_model is not None:
             _validate_params(operation_name, kwargs or {}, operation_model)
